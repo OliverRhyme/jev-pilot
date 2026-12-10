@@ -1,0 +1,5 @@
+[release]
+command = "scripts/release.sh {version}"
+
+[pass]
+command = "cargo test --all-features"
