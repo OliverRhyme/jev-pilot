@@ -21,3 +21,8 @@ install-updater = false
 # with the browser driver, so it can drive a web browser as well as a phone,
 # and with the extension bridge, so it can drive the owner's own Chrome.
 features = ["mcp", "browser", "extension"]
+
+# GitHub retired the macos-14 image, which is what dist picks for this target by
+# default, so name a runner that is still offered.
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"
