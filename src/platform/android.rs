@@ -62,7 +62,17 @@ impl Platform for Android {
             .filter(|node| is_actionable(node))
             .filter_map(|node| {
                 let editable = is_editable(&node);
+                // UIAutomator and the helper both mark a password field; a box
+                // for a one-time code is a plain field, recognised by what it
+                // is called and by holding no more than a code could. What is
+                // typed into either is never repeated to the model.
+                let is_protected = node.attribute("password") == Some("true")
+                    || (editable && looks_like_one_time_code(&node));
                 let mut texts = own_texts(&node).into_iter();
+                if is_protected && node.attribute("password") != Some("true") {
+                    // Its text is the code itself: name it by its hint instead.
+                    texts = Vec::new().into_iter();
+                }
                 // An empty field has no text of its own, and is exactly the
                 // row a form needs acted on. It is named by its hint, or
                 // failing that for what it is, rather than thrown away for
@@ -86,9 +96,7 @@ impl Platform for Android {
                     editable,
                     bounds: parse_bounds(node.attribute("bounds")?)?,
                 };
-                // UIAutomator and the helper both mark a password field, and
-                // what is typed into one is never repeated to the model.
-                protected.push(node.attribute("password") == Some("true"));
+                protected.push(is_protected);
                 Some(element)
             })
             .collect();
@@ -208,6 +216,44 @@ fn is_editable(node: &roxmltree::Node) -> bool {
 /// A field showing its hint contains nothing, so this is deliberately not part
 /// of [`label_of`]: treating a hint as content would tell a run that a form was
 /// already filled.
+/// Whether an editable field is a box for a one-time code: called a code to
+/// verify with (OTP, one-time, verification, "the code we sent"), not a promo
+/// or postal code, and holding no more than a code could.
+fn looks_like_one_time_code(node: &roxmltree::Node) -> bool {
+    let holds = node.attribute("text").unwrap_or_default().trim();
+    if holds.chars().count() > 10 || holds.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let named = [
+        node.attribute("hint"),
+        node.attribute("content-desc"),
+        node.attribute("resource-id"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase();
+    const NOT_A_ONE_TIME_CODE: [&str; 9] = [
+        "promo", "referral", "voucher", "coupon", "discount", "postal", "zip", "country", "area",
+    ];
+    if NOT_A_ONE_TIME_CODE.iter().any(|word| named.contains(word)) {
+        return false;
+    }
+    const ONE_TIME_CODE: [&str; 9] = [
+        "otp",
+        "one-time",
+        "one time",
+        "verification",
+        "code we sent",
+        "enter the code",
+        "sms code",
+        "confirmation code",
+        "security code",
+    ];
+    ONE_TIME_CODE.iter().any(|word| named.contains(word))
+}
+
 fn hint_of(node: &roxmltree::Node) -> Option<Box<str>> {
     node.attribute("hint")
         .map(str::trim)

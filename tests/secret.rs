@@ -766,3 +766,168 @@ fn a_generated_value_too_short_or_too_long_is_refused() {
     assert!(secret::generate(Shape::Length(7)).is_err());
     assert!(secret::generate(Shape::Length(129)).is_err());
 }
+
+// ---------------------------------------------------------------- Android one-time codes
+
+/// One editable field of an Android form, as a helper dump spells it.
+fn android_field(text: &str, resource_id: &str, hint: &str, top: i32) -> String {
+    let hint = if hint.is_empty() {
+        String::new()
+    } else {
+        format!(" hint=\"{hint}\"")
+    };
+    format!(
+        "<node index=\"0\" text=\"{text}\" resource-id=\"{resource_id}\" \
+         class=\"android.widget.EditText\" package=\"ph.example.bank\" content-desc=\"\" \
+         checkable=\"false\" checked=\"false\" clickable=\"true\" enabled=\"true\" \
+         focusable=\"true\" focused=\"false\" scrollable=\"false\" long-clickable=\"false\" \
+         password=\"false\" selected=\"false\" visible-to-user=\"true\" \
+         bounds=\"[0,{top}][1000,{}]\" drawing-order=\"0\" editable=\"true\"{hint} />",
+        top + 100
+    )
+}
+
+/// A sign-up form with a box for the code sent by SMS, and fields that are
+/// not for a code.
+fn code_form(code_holds: &str) -> String {
+    let fields = [
+        android_field("", "", "Enter the code we sent", 0),
+        android_field("", "", "First name", 200),
+        android_field("", "", "Mobile number", 400),
+        android_field("", "", "Promo code", 600),
+        android_field("", "ph.example.bank:id/address_line", "Address", 800),
+        android_field(code_holds, "ph.example.bank:id/otp_input", "", 1000),
+    ]
+    .concat();
+    format!(
+        "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">\
+         <node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" \
+         package=\"ph.example.bank\" content-desc=\"\" checkable=\"false\" checked=\"false\" \
+         clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" \
+         scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" \
+         visible-to-user=\"true\" bounds=\"[0,0][1000,2000]\" drawing-order=\"0\">{fields}</node>\
+         </hierarchy>"
+    )
+}
+
+/// The box for a code sent by SMS is a plain text field, and a code is what
+/// it is for; a name, a mobile number, a promo code and an address are not.
+#[test]
+fn an_android_field_for_a_one_time_code_takes_a_secret_and_others_do_not() {
+    use jev_pilot::platform::Platform as _;
+    let screen = Android
+        .parse_hierarchy(&code_form("482913"))
+        .expect("parses");
+    let marks: Vec<(String, bool)> = screen
+        .refs()
+        .map(|(handle, element)| {
+            (
+                element.describe(),
+                screen.is_protected(handle).expect("live"),
+            )
+        })
+        .collect();
+    let protected: Vec<bool> = marks.iter().map(|(_, marked)| *marked).collect();
+    assert_eq!(
+        protected,
+        [true, false, false, false, false, true],
+        "{marks:?}"
+    );
+    // A code typed into one is not read back into the run's account of the
+    // screen.
+    assert!(!format!("{marks:?}").contains("482913"), "{marks:?}");
+}
+
+/// A field that holds more than a code could is not one, whatever it is called.
+#[test]
+fn an_android_field_holding_more_than_a_code_is_not_a_code_field() {
+    use jev_pilot::platform::Platform as _;
+    let screen = Android
+        .parse_hierarchy(&code_form("12 Rizal Avenue, Quezon City"))
+        .expect("parses");
+    let last = screen.refs().last().expect("a field").0;
+    assert!(!screen.is_protected(last).expect("live"));
+}
+
+/// The code form, as a device.
+struct CodeForm {
+    typed: Vec<String>,
+}
+
+impl Device for CodeForm {
+    type Error = Infallible;
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        use jev_pilot::platform::Platform as _;
+        let holds = if self.typed.is_empty() { "" } else { "482913" };
+        let mut xml = code_form(holds);
+        // The screen moves a little after each action, as a real one does.
+        xml = xml.replace(
+            "bounds=\"[0,0][1000,2000]\"",
+            &format!("bounds=\"[0,0][1000,{}]\"", 2000 + self.typed.len()),
+        );
+        Ok(Android.parse_hierarchy(&xml).expect("parses"))
+    }
+    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+        if let Command::TypeText { text, .. } = command {
+            self.typed.push(text.to_string());
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_one_time_code_from_a_provider_is_typed_into_the_box_for_it() {
+    let (judge, seen) = scripted(vec![
+        answer("type_text", None, Some("A1"), 0.02),
+        answer("done", None, None, 0.97),
+    ]);
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&reports);
+    let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge, &Android)
+        .resolving_secrets(resolver_with(
+            MemoryStore::default(),
+            &[("dbp/ana/sms-code", sh("printf 482913"))],
+        ))
+        .watching(move |step: &StepReport<'_>| kept.borrow_mut().push(report_text(step)))
+        .writing_with(|_: &Writing<'_>| {
+            Ok::<_, Infallible>(Box::<str>::from("secret:dbp/ana/sms-code"))
+        });
+
+    pilot
+        .pursue("verify the number")
+        .expect("the run completes");
+
+    assert_eq!(pilot.device().typed, ["482913"]);
+    let said = everything_said(&reports.borrow(), &seen.borrow(), "");
+    assert!(!said.contains("482913"), "{said}");
+}
+
+#[test]
+fn a_one_time_code_is_refused_for_a_name_or_a_mobile_number() {
+    for field in ["A2", "A3", "A4", "A5"] {
+        let (judge, _) = scripted(vec![answer("type_text", None, Some(field), 0.02)]);
+        let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge, &Android)
+            .resolving_secrets(resolver_with(
+                MemoryStore::default(),
+                &[("dbp/ana/sms-code", sh("printf 482913"))],
+            ))
+            .writing_with(|_: &Writing<'_>| {
+                Ok::<_, Infallible>(Box::<str>::from("secret:dbp/ana/sms-code"))
+            });
+
+        let ending = pilot
+            .pursue("verify the number")
+            .expect("the run completes");
+
+        assert!(
+            matches!(
+                ending,
+                Ending::Uncertain {
+                    because: Indecision::NotASecretField { .. }
+                }
+            ),
+            "{field}: {ending:?}"
+        );
+        assert_eq!(pilot.device().typed, [] as [String; 0], "{field}");
+    }
+}
