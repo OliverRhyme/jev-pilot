@@ -56,13 +56,31 @@ impl Platform for Android {
         // targets they drown everything — 52 of 54 nodes in one measured case
         // — and flatten the judgement across them.
         let mut protected = Vec::new();
+        // A code box that names nothing is recognised by the screen it is on,
+        // and only when it is the one box there that names nothing.
+        let unnamed_boxes = document
+            .descendants()
+            .filter(|node| !within_input_method(node))
+            .filter(|node| is_actionable(node) && is_editable(node) && names_nothing(node))
+            .count();
+        let lone_code_box = unnamed_boxes == 1 && screen_asks_for_a_code(&document);
         let elements: Vec<Element> = document
             .descendants()
             .filter(|node| !within_input_method(node))
             .filter(|node| is_actionable(node))
             .filter_map(|node| {
                 let editable = is_editable(&node);
+                // UIAutomator and the helper both mark a password field; a box
+                // for a one-time code is a plain field, recognised by what it
+                // is called and by holding no more than a code could. What is
+                // typed into either is never repeated to the model.
+                let is_protected = node.attribute("password") == Some("true")
+                    || (editable && looks_like_one_time_code(&node, lone_code_box));
                 let mut texts = own_texts(&node).into_iter();
+                if is_protected && node.attribute("password") != Some("true") {
+                    // Its text is the code itself: name it by its hint instead.
+                    texts = Vec::new().into_iter();
+                }
                 // An empty field has no text of its own, and is exactly the
                 // row a form needs acted on. It is named by its hint, or
                 // failing that for what it is, rather than thrown away for
@@ -86,9 +104,7 @@ impl Platform for Android {
                     editable,
                     bounds: parse_bounds(node.attribute("bounds")?)?,
                 };
-                // UIAutomator and the helper both mark a password field, and
-                // what is typed into one is never repeated to the model.
-                protected.push(node.attribute("password") == Some("true"));
+                protected.push(is_protected);
                 Some(element)
             })
             .collect();
@@ -208,6 +224,78 @@ fn is_editable(node: &roxmltree::Node) -> bool {
 /// A field showing its hint contains nothing, so this is deliberately not part
 /// of [`label_of`]: treating a hint as content would tell a run that a form was
 /// already filled.
+/// Names that make a field a box for a one-time code.
+const ONE_TIME_CODE: [&str; 11] = [
+    "otp",
+    "one-time",
+    "one time",
+    "verification",
+    "code we sent",
+    "enter the code",
+    "sms code",
+    "confirmation code",
+    "security code",
+    "digit code",
+    "code sent",
+];
+
+/// Names that say a field is for some other kind of code.
+const NOT_A_ONE_TIME_CODE: [&str; 9] = [
+    "promo", "referral", "voucher", "coupon", "discount", "postal", "zip", "country", "area",
+];
+
+/// Whether the screen around a field speaks of a one-time code, for a box that
+/// names nothing itself: the words are a sibling or a notice, not on the node.
+fn screen_asks_for_a_code(document: &roxmltree::Document) -> bool {
+    document.descendants().any(|node| {
+        [node.attribute("text"), node.attribute("content-desc")]
+            .into_iter()
+            .flatten()
+            .any(|said| {
+                let said = said.to_ascii_lowercase();
+                ONE_TIME_CODE.iter().any(|word| said.contains(word))
+            })
+    })
+}
+
+/// Whether an editable field names nothing at all: no hint, no description.
+fn names_nothing(node: &roxmltree::Node) -> bool {
+    [node.attribute("hint"), node.attribute("content-desc")]
+        .into_iter()
+        .flatten()
+        .all(|said| said.trim().is_empty())
+}
+
+/// Whether an editable field is a box for a one-time code: called a code to
+/// verify with (OTP, one-time, verification, "the code we sent"), not a promo
+/// or postal code, and holding no more than a code could.
+fn looks_like_one_time_code(
+    node: &roxmltree::Node,
+    the_only_unnamed_box_on_a_code_screen: bool,
+) -> bool {
+    let holds = node.attribute("text").unwrap_or_default().trim();
+    if holds.chars().count() > 10 || holds.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if the_only_unnamed_box_on_a_code_screen && names_nothing(node) {
+        return true;
+    }
+    let named = [
+        node.attribute("hint"),
+        node.attribute("content-desc"),
+        node.attribute("resource-id"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase();
+    if NOT_A_ONE_TIME_CODE.iter().any(|word| named.contains(word)) {
+        return false;
+    }
+    ONE_TIME_CODE.iter().any(|word| named.contains(word))
+}
+
 fn hint_of(node: &roxmltree::Node) -> Option<Box<str>> {
     node.attribute("hint")
         .map(str::trim)

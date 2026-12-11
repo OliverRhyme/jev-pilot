@@ -852,3 +852,174 @@ fn ctrl_c_on_the_owners_chrome_says_it_let_go() {
         "interrupted: let go of Chrome, and closed nothing"
     );
 }
+
+// ---------------------------------------------------------------- secrets
+
+use jev_pilot::cli::SecretCommand;
+use jev_pilot::secret::Name;
+
+fn named(raw: &str) -> Name {
+    Name::new(raw).expect("a valid name")
+}
+
+/// A value is never an argument: it would sit in the shell's history and in
+/// every process listing.
+#[test]
+fn a_secret_is_set_by_name_alone() {
+    assert_eq!(
+        parsed(&["secret", "set", "dbp/ana/bank-password"]),
+        Invocation::Secret(SecretCommand::Set {
+            name: named("dbp/ana/bank-password")
+        })
+    );
+    assert!(parse(["secret", "set", "dbp/a/pw", "hunter2"].map(str::to_owned)).is_err());
+    assert!(parse(["secret", "set"].map(str::to_owned)).is_err());
+    assert!(parse(["secret", "set", "Not Valid"].map(str::to_owned)).is_err());
+}
+
+#[test]
+fn secrets_are_removed_and_listed_by_name() {
+    assert_eq!(
+        parsed(&["secret", "rm", "dbp/a/pw"]),
+        Invocation::Secret(SecretCommand::Remove {
+            name: named("dbp/a/pw")
+        })
+    );
+    assert_eq!(
+        parsed(&["secret", "ls"]),
+        Invocation::Secret(SecretCommand::List {
+            prefix: String::new()
+        })
+    );
+    assert_eq!(
+        parsed(&["secret", "ls", "dbp/"]),
+        Invocation::Secret(SecretCommand::List {
+            prefix: "dbp/".into()
+        })
+    );
+}
+
+#[test]
+fn a_provider_is_a_command_after_two_dashes() {
+    assert_eq!(
+        parsed(&[
+            "secret",
+            "provider",
+            "set",
+            "dbp/a/sms-code",
+            "--",
+            "/usr/bin/node",
+            "/x.js",
+            "--sms"
+        ]),
+        Invocation::Secret(SecretCommand::ProviderSet {
+            name: named("dbp/a/sms-code"),
+            command: vec!["/usr/bin/node".into(), "/x.js".into(), "--sms".into()],
+        })
+    );
+    assert!(
+        parse(
+            [
+                "secret",
+                "provider",
+                "set",
+                "dbp/a/sms-code",
+                "/usr/bin/node"
+            ]
+            .map(str::to_owned)
+        )
+        .is_err()
+    );
+    assert!(
+        parse(["secret", "provider", "set", "dbp/a/sms-code", "--"].map(str::to_owned)).is_err()
+    );
+    assert_eq!(
+        parsed(&["secret", "provider", "rm", "dbp/a/sms-code"]),
+        Invocation::Secret(SecretCommand::ProviderRemove {
+            name: named("dbp/a/sms-code")
+        })
+    );
+    assert_eq!(
+        parsed(&["secret", "provider", "ls", "dbp/"]),
+        Invocation::Secret(SecretCommand::ProviderList {
+            prefix: "dbp/".into()
+        })
+    );
+}
+
+/// A reference to a name that cannot exist is caught before a device is
+/// touched, rather than typed as words.
+#[test]
+fn a_badly_formed_reference_is_refused_on_the_command_line() {
+    assert!(
+        parse(["--text", "password=secret:Bad Name", "log in now"].map(str::to_owned)).is_err()
+    );
+    assert!(parse(["--keys", "secret:", "enter the pin"].map(str::to_owned)).is_err());
+    assert!(parse(["--text", "password=secret:dbp/a/pw", "log in now"].map(str::to_owned)).is_ok());
+    assert!(parse(["--text", "note=secret::plain", "log in now"].map(str::to_owned)).is_ok());
+}
+
+/// Another tool finds out whether this copy has secrets by reading --help,
+/// because an older copy would take `secret ls` for a goal.
+#[test]
+fn the_usage_names_the_secret_commands() {
+    assert!(jev_pilot::cli::USAGE.contains("jev-pilot secret set"));
+    assert!(jev_pilot::cli::USAGE.contains("secret:"));
+}
+
+/// A value chosen by the tool goes straight into the store; nobody sees it.
+#[test]
+fn a_secret_can_be_generated_as_digits_or_a_password() {
+    use jev_pilot::secret::Shape;
+    assert_eq!(
+        parsed(&["secret", "generate", "dbp/a/pin", "--digits", "6"]),
+        Invocation::Secret(SecretCommand::Generate {
+            name: named("dbp/a/pin"),
+            shape: Shape::Digits(6),
+            replace: false,
+        })
+    );
+    assert_eq!(
+        parsed(&[
+            "secret",
+            "generate",
+            "dbp/a/app-password",
+            "--length",
+            "20",
+            "--replace"
+        ]),
+        Invocation::Secret(SecretCommand::Generate {
+            name: named("dbp/a/app-password"),
+            shape: Shape::Length(20),
+            replace: true,
+        })
+    );
+    assert_eq!(
+        parsed(&["secret", "generate", "dbp/a/app-password"]),
+        Invocation::Secret(SecretCommand::Generate {
+            name: named("dbp/a/app-password"),
+            shape: Shape::Length(jev_pilot::secret::DEFAULT_LENGTH),
+            replace: false,
+        })
+    );
+    for bad in [
+        &[
+            "secret",
+            "generate",
+            "dbp/a/pin",
+            "--digits",
+            "6",
+            "--length",
+            "9",
+        ][..],
+        &["secret", "generate", "dbp/a/pin", "--digits", "six"],
+        &["secret", "generate", "dbp/a/pin", "--digits"],
+        &["secret", "generate"],
+    ] {
+        assert!(
+            parse(bad.iter().map(|w| (*w).to_owned())).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert!(jev_pilot::cli::USAGE.contains("jev-pilot secret generate"));
+}

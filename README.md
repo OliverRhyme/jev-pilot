@@ -790,6 +790,104 @@ export TYPESAFE_API_KEY_FILE=/run/secrets/typesafe-api-key
 requires an explicit `.expose()` to read — so a struct holding one cannot leak
 it through a derived `Debug` in a panic message or error report.
 
+## Typing secrets
+
+A run can type a password, a PIN or a one-time code that nobody driving it
+ever sees, the agent asking for it included. Wherever words are given — a
+`--text` value, `--keys`, an MCP `text` or `keys`, an answer's text — write
+`secret:<name>` instead of the value:
+
+```sh
+jev-pilot --app ph.example.bank --text username=ana \
+  --text password=secret:dbp/ana/bank-password --keys secret:dbp/ana/pin \
+  "log in and open the accounts page"
+```
+
+The value is looked up at the moment it is typed: the macOS Keychain first,
+then a provider of the same name. Everywhere the run says what it did — its
+log, its transcript, a question it asks, the next step's account to the model,
+an error — the secret reads `‹secret:<name>›`. The value is held in a type that
+zeroes its memory when dropped, prints as nothing, and never goes into an
+error; when a device fails while typing one, what it said is dropped, because
+`adb` repeats its arguments.
+
+- **Only into a password field.** A secret is typed only into a field the
+  screen marks as one: on Android the node's `password` attribute; in a browser
+  `<input type=password>`, `autocomplete="one-time-code"`, or a text, tel or
+  number input whose name, id, label, placeholder or `autocomplete` names a code
+  (OTP, TOTP, 2FA, MFA, PIN, passcode, or a one-time, verification, security,
+  authentication or SMS code). Aimed anywhere else, the run stops and asks.
+  Such browser fields are never read back, like a password field.
+- **Replaced, not added to.** Typing replaces what a field holds: the helper's
+  `ACTION_SET_TEXT` and the browser's select-all-then-insert already did, and the
+  `adb` path now clears the field first. Where the field then shows its
+  contents as dots, their count is checked against the secret's length, and a
+  mismatch stops the run.
+- **A secret PIN's keys are never named.** With `--keys secret:<name>` the PIN is
+  looked up once a pad of all ten digits is on screen. The model is told how
+  many keys are in and how many are left, judges that a key is due by tapping
+  any key of the pad, and code presses the right one.
+- **Missing or failing.** A name with no value and no provider, or a provider
+  that fails, ends the run with an error naming the reference.
+- `secret::<words>` types `secret:<words>` as it is.
+
+### Keeping secrets
+
+```sh
+jev-pilot secret set dbp/ana/bank-password        # the value from stdin, never an argument
+jev-pilot secret generate dbp/ana/pin --digits 6  # a random PIN, shown to nobody
+jev-pilot secret generate dbp/ana/app-password    # a random 20-character password
+jev-pilot secret ls dbp/                          # names only
+jev-pilot secret rm dbp/ana/bank-password
+```
+
+Names are lower-case letters, digits, `.`, `_`, `-` and `/`. `set` reads a
+terminal with echo off, or a pipe to its end less one trailing line ending, and
+replaces any value already filed. `generate` prints only the name and refuses to
+replace a value already filed unless given `--replace`: it is for a value someone
+must choose and nobody may see, such as the PIN an account asks for at
+activation and then asks for again. A generated password has an upper-case
+letter, a lower-case letter, a digit and a symbol, from characters every
+keyboard and `adb shell input text` can type.
+
+Items are generic passwords under the service `jev-pilot`, account `<name>`,
+created with the Keychain's default access list, which trusts the program that
+created the item and nothing else. jev-pilot reads its own items without a
+prompt; any other program that asks for the value — `security
+find-generic-password -w`, another tool — makes macOS ask you first. Listing
+reads names, never values, so it never asks.
+
+The Keychain knows the program by its code signature. A binary signed
+differently from the one that filed the item — a `cargo build` of your own, or
+a release signed differently from the last — is another program to it, and its
+reads would prompt. jev-pilot reads with prompts turned off, so instead the
+run stops with an error saying the item trusts another build; file it again
+with `jev-pilot secret set <name>` (or `generate --replace`) using the binary that
+will read it, which removes the item and adds it afresh, trusting that binary.
+Use the same jev-pilot to file secrets as the one your MCP client runs.
+
+Only macOS has a store so far. Elsewhere `secret set`, `generate`, `rm` and `ls`
+say so and stop; providers work everywhere.
+
+### Providers, for one-time codes
+
+```sh
+jev-pilot secret provider set dbp/ana/sms-code -- /usr/local/bin/node /opt/qa/latest-otp.js ana
+jev-pilot secret provider ls
+jev-pilot secret provider rm dbp/ana/sms-code
+```
+
+A provider is a command whose standard output, trimmed, is the value. It is
+run when the secret is typed, once each time, with no shell: the run's own
+environment (under MCP, the server's — so give absolute paths), your home
+folder as its working directory, nothing on stdin, and its stderr discarded,
+in case it echoes the code. It has 30 seconds; then it is stopped. A non-zero
+exit, no output or a timeout ends the run naming the reference. Providers are
+kept in `providers.json` in jev-pilot's configuration folder
+(`~/Library/Application Support/jev-pilot` on macOS, `$XDG_CONFIG_HOME/jev-pilot`
+elsewhere, or `$JEV_PILOT_CONFIG_DIR`), readable by you alone. A Keychain item
+of the same name wins over a provider.
+
 ## Dependencies
 
 `serde`, `serde_json`, `roxmltree`, and — only with the default `http` feature —

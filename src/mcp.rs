@@ -128,7 +128,9 @@ pub struct StartArgs {
     /// against whatever the screen calls the field — its hint, its label, its
     /// caption — by containment and ignoring case, so "password" finds
     /// "Password" and "account number" finds "RBGI Account Number". A field
-    /// with nothing supplied stops the run to ask for the words.
+    /// with nothing supplied stops the run to ask for the words. A password
+    /// or one-time code is given as `secret:<name>`, never as itself: the run
+    /// looks it up when it types, and it is never shown back.
     pub text: Option<std::collections::BTreeMap<String, String>>,
     /// The goal broken into its steps, in the order the app asks for them.
     /// Each screen is then judged against the next unfinished step instead of
@@ -138,7 +140,8 @@ pub struct StartArgs {
     pub plan: Option<Vec<String>>,
     /// Keys to press in order on a keypad, such as a PIN ("246810"). The run
     /// keeps count of what it has pressed and names the next key, rather than
-    /// leaving the model to count.
+    /// leaving the model to count. A PIN kept in the Keychain is given as
+    /// `secret:<name>`, and its keys are then never named to anyone.
     pub keys: Option<String>,
     /// How many steps before giving up.
     pub steps: Option<u32>,
@@ -525,7 +528,7 @@ pub const TABS_OVER_MCP: &str = tabs_over_mcp!();
 /// badly, and every rule below is one that has actually cost a run: a goal
 /// that sent it hunting through a launcher, a claim about text that was below
 /// the fold, a floor lowered in the belief it only made things quicker.
-const GUIDANCE: &str = concat!(
+pub const GUIDANCE: &str = concat!(
     "\
 Drives an Android or iOS device, or a tab of a web browser, towards a goal. \
 Code enumerates what the screen allows and a model picks one of those, so \
@@ -557,6 +560,22 @@ WRITING `text`. Keys are matched against whatever the screen calls the field —
 its hint, its label, its caption — by containment, ignoring case. So \
 'password' finds 'Password', and 'account number' finds 'RBGI Account \
 Number'. A field with nothing supplied stops the run to ask you for the words.
+
+SECRETS. Never put a password, PIN or one-time code in `text`, `keys` or an \
+answer. Write `secret:<name>` instead — `text: {\"password\": \
+\"secret:dbp/ana/bank-password\"}`, `keys: \"secret:dbp/ana/pin\"` — and \
+the run looks the value up itself at the moment it types: the macOS Keychain \
+first, then a provider of that name (a command that fetches a one-time code). \
+The value never comes back to you: not in a result, a question, the run's \
+log or `observe`; everywhere it reads ‹secret:<name>›. A secret is typed only \
+into a field the screen marks as a password, PIN or one-time-code field; \
+aimed anywhere else, the run stops and asks you instead. The keys of a secret \
+PIN are never named to the model: it taps any key of the pad when one is \
+due, and the run presses the right one. A name nobody has filed stops the run \
+naming the reference. The owner files secrets with `jev-pilot secret set \
+<name>` (or `jev-pilot secret generate <name> --digits 6` for one nobody \
+is to know); `jev-pilot secret ls` lists names only. To type words that \
+really start with secret:, write secret::.
 
 THE FLOOR. Below it the run asks instead of acting. Lowering it loosens \
 ordinary gestures only: ending the run, and leaving the app, keep their own \

@@ -78,6 +78,58 @@ pub enum Invocation {
     /// Serve as the bridge's host: Chrome started this program for the
     /// jev-pilot extension.
     Host,
+    /// Keep, list or remove the secrets a run types by reference.
+    Secret(SecretCommand),
+}
+
+/// What `jev-pilot secret` was asked to do.
+///
+/// Not `#[non_exhaustive]`, for the reason [`Invocation`] is not. No variant
+/// carries a value: a value is read from stdin, or generated, and never an
+/// argument, where it would sit in shell history and process listings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretCommand {
+    /// File the value read from stdin under a name.
+    Set {
+        /// The secret.
+        name: crate::secret::Name,
+    },
+    /// File a random value under a name, showing it to nobody.
+    Generate {
+        /// The secret.
+        name: crate::secret::Name,
+        /// What it looks like.
+        shape: crate::secret::Shape,
+        /// Whether to replace one already filed under the name.
+        replace: bool,
+    },
+    /// Remove a secret.
+    Remove {
+        /// The secret.
+        name: crate::secret::Name,
+    },
+    /// List the names, never the values, starting with a prefix.
+    List {
+        /// What the names start with; empty for all.
+        prefix: String,
+    },
+    /// Register a command whose output is the secret, run when it is typed.
+    ProviderSet {
+        /// The secret.
+        name: crate::secret::Name,
+        /// The program and its arguments, run without a shell.
+        command: Vec<String>,
+    },
+    /// Forget a provider.
+    ProviderRemove {
+        /// The secret.
+        name: crate::secret::Name,
+    },
+    /// List the providers' names.
+    ProviderList {
+        /// What the names start with; empty for all.
+        prefix: String,
+    },
 }
 
 /// What `jev-pilot extension` was asked to do.
@@ -226,6 +278,14 @@ pub enum CliError {
     /// Started as a native messaging host by an extension other than
     /// jev-pilot's.
     ForeignOrigin(String),
+    /// A secret's name, or a reference to one, that is not well formed.
+    ///
+    /// Carries no copy of what was given: a reference mistyped with the
+    /// password in place of its name must not be printed back.
+    BadSecret {
+        /// Where it was.
+        flag: &'static str,
+    },
 }
 
 impl core::fmt::Display for CliError {
@@ -249,6 +309,9 @@ impl core::fmt::Display for CliError {
             ),
             Self::TooManyGoals => {
                 f.write_str("more than one goal given: put the whole goal in quotes")
+            }
+            Self::BadSecret { flag } => {
+                write!(f, "{flag}: {}", crate::secret::NameError)
             }
             Self::ForeignOrigin(origin) => {
                 write!(f, "jev-pilot serves only its own extension, not {origin}")
@@ -315,8 +378,12 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }
             "--app" => app = Some(value(&mut args, "--app")?.into_boxed_str()),
             "--then" => plan.push(value(&mut args, "--then")?),
-            "--keys" => keys = Some(value(&mut args, "--keys")?),
-            "--text" => texts.push(field_text(value(&mut args, "--text")?)?),
+            "--keys" => keys = Some(checked(value(&mut args, "--keys")?, "--keys")?),
+            "--text" => {
+                let (field, words) = field_text(value(&mut args, "--text")?)?;
+                let words = checked(words.into(), "--text")?;
+                texts.push((field, words.into_boxed_str()));
+            }
             "--floor" => {
                 let got = value(&mut args, "--floor")?;
                 let parsed = got.parse::<f64>().ok().and_then(Confidence::new);
@@ -393,6 +460,10 @@ fn subcommand(
             let _ = args.next();
             helper(args)
         }
+        "secret" => {
+            let _ = args.next();
+            secret(args).map(Invocation::Secret)
+        }
         _ => return None,
     })
 }
@@ -421,6 +492,116 @@ fn host(origin: &str, rest: impl Iterator<Item = String>) -> Result<Invocation, 
     // Without the browser, the binary cannot serve and says so when asked.
     let _ = origin;
     Ok(Invocation::Host)
+}
+
+/// Words to type, refused when they are a reference to a name that cannot be
+/// one, so that a mistyped reference is caught before anything is driven
+/// rather than typed as words.
+fn checked(words: String, flag: &'static str) -> Result<String, CliError> {
+    crate::secret::parse(&words).map_err(|_| CliError::BadSecret { flag })?;
+    Ok(words)
+}
+
+/// The rest of `secret`.
+fn secret(mut args: impl Iterator<Item = String>) -> Result<SecretCommand, CliError> {
+    use crate::secret::{DEFAULT_LENGTH, Name, Shape};
+    let name = |got: Option<String>, flag: &'static str| {
+        let got = got.ok_or(CliError::MissingValue(flag))?;
+        Name::new(&got).map_err(|_| CliError::BadSecret { flag })
+    };
+    let last = |rest: &mut dyn Iterator<Item = String>| match rest.next() {
+        Some(other) => Err(CliError::UnknownFlag(other)),
+        None => Ok(()),
+    };
+    let command = match args
+        .next()
+        .ok_or(CliError::MissingValue("secret"))?
+        .as_str()
+    {
+        "set" => {
+            let name = name(args.next(), "secret set")?;
+            last(&mut args)?;
+            SecretCommand::Set { name }
+        }
+        "generate" => {
+            let name = name(args.next(), "secret generate")?;
+            let mut shape = None;
+            let mut replace = false;
+            while let Some(word) = args.next() {
+                let flag = match word.as_str() {
+                    "--digits" => "--digits",
+                    "--length" => "--length",
+                    "--replace" => {
+                        replace = true;
+                        continue;
+                    }
+                    _ => return Err(CliError::UnknownFlag(word)),
+                };
+                if shape.is_some() {
+                    return Err(CliError::Conflict {
+                        flag: "--digits",
+                        with: "--length",
+                        instead: "a secret is a PIN of digits or a password, not both",
+                    });
+                }
+                let got = value(&mut args, flag)?;
+                let size = got.parse().map_err(|_| CliError::BadValue { flag, got })?;
+                shape = Some(if flag == "--digits" {
+                    Shape::Digits(size)
+                } else {
+                    Shape::Length(size)
+                });
+            }
+            SecretCommand::Generate {
+                name,
+                shape: shape.unwrap_or(Shape::Length(DEFAULT_LENGTH)),
+                replace,
+            }
+        }
+        "rm" => {
+            let name = name(args.next(), "secret rm")?;
+            last(&mut args)?;
+            SecretCommand::Remove { name }
+        }
+        "ls" => {
+            let prefix = args.next().unwrap_or_default();
+            last(&mut args)?;
+            SecretCommand::List { prefix }
+        }
+        "provider" => match args
+            .next()
+            .ok_or(CliError::MissingValue("secret provider"))?
+            .as_str()
+        {
+            "set" => {
+                let name = name(args.next(), "secret provider set")?;
+                // The command follows `--`, so its own flags are not ours.
+                match args.next() {
+                    Some(dashes) if dashes == "--" => {}
+                    Some(other) => return Err(CliError::UnknownFlag(other)),
+                    None => return Err(CliError::MissingValue("secret provider set --")),
+                }
+                let command: Vec<String> = args.by_ref().collect();
+                if command.is_empty() {
+                    return Err(CliError::MissingValue("secret provider set --"));
+                }
+                SecretCommand::ProviderSet { name, command }
+            }
+            "rm" => {
+                let name = name(args.next(), "secret provider rm")?;
+                last(&mut args)?;
+                SecretCommand::ProviderRemove { name }
+            }
+            "ls" => {
+                let prefix = args.next().unwrap_or_default();
+                last(&mut args)?;
+                SecretCommand::ProviderList { prefix }
+            }
+            other => return Err(CliError::NotACommand(format!("secret provider {other}"))),
+        },
+        other => return Err(CliError::NotACommand(format!("secret {other}"))),
+    };
+    Ok(command)
 }
 
 /// The rest of `extension`.
@@ -825,6 +1006,17 @@ USAGE
   jev-pilot extension policy owner-tabs group|never
                                       whether --tab may take your own tabs in the
                                       'jev-pilot' tab group
+  jev-pilot secret set <name>         file a secret read from stdin (never an
+                                      argument) in the macOS Keychain
+  jev-pilot secret generate <name> [--digits <n> | --length <n>] [--replace]
+                                      file a random PIN or password, shown to
+                                      nobody (default: a 20-character password)
+  jev-pilot secret rm <name>          remove a secret
+  jev-pilot secret ls [<prefix>]      list secrets' names, never their values
+  jev-pilot secret provider set <name> -- <command> [<arg>...]
+                                      have a command's output be the secret,
+                                      run when it is typed (one-time codes)
+  jev-pilot secret provider rm|ls     remove, or list, providers
   jev-pilot mcp                       serve MCP over stdio, for an agent to drive runs
   jev-pilot update                    update to the latest release
   jev-pilot --version                 say which version this is
@@ -846,6 +1038,12 @@ OPTIONS
                           the next unfinished step rather than the whole goal
       --keys <keys>       keys to press in order on a keypad, such as a PIN;
                           the run keeps count and names the next one
+
+  Anywhere words are typed (--text, --keys, an answer's text), secret:<name>
+  types that secret, looked up when it is typed: the Keychain first, then a
+  provider of that name. It goes only into a password, PIN or one-time-code
+  field, and is shown everywhere as ‹secret:<name>›. Write secret::<words> to
+  type secret:<words> as it is.
       --floor <0..1>      below this confidence the run asks you (default 0.6).
                           Lowering it applies to ordinary gestures only —
                           ending the run, and leaving the app, keep 0.6

@@ -775,3 +775,34 @@ fn the_guidance_leads_with_the_extension() {
         "a refused identity check is never retried: {identity}"
     );
 }
+
+/// A secret is passed on as its reference: the server never sees a value,
+/// so none can come back in what it returns.
+#[test]
+fn secret_references_are_passed_on_as_references() {
+    let args = jev_pilot::mcp::invocation(
+        "start_run",
+        &serde_json::json!({
+            "goal": "log in to the bank",
+            "text": { "password": "secret:dbp/ana/bank-password" },
+            "keys": "secret:dbp/ana/pin",
+        }),
+    )
+    .expect("a run is startable");
+    let joined = args.join(" ");
+    assert!(
+        joined.contains("--text password=secret:dbp/ana/bank-password"),
+        "{joined}"
+    );
+    assert!(joined.contains("--keys secret:dbp/ana/pin"), "{joined}");
+}
+
+/// The guidance tells an agent how to have a secret typed, and that it will
+/// never be shown one.
+#[test]
+fn the_guidance_explains_secret_references() {
+    let guidance = jev_pilot::mcp::GUIDANCE;
+    assert!(guidance.contains("secret:<name>"), "{guidance}");
+    assert!(guidance.contains("never"), "{guidance}");
+    assert!(guidance.contains("jev-pilot secret set"), "{guidance}");
+}

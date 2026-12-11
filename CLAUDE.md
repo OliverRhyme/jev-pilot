@@ -166,6 +166,16 @@ screen, and the loop does not know which it is driving.
   server then removes the fresh profile and browser it left (`launch::reap_run`). `start_run` and
   `answer_run` block for up to about 45s and return the run's question, its ending, or "still
   working". The server does not use sampling (see the README for why).
+- **`secret`**: secret references. `secret:<name>` wherever words are typed (`--text`, `--keys`,
+  an answer's text) is looked up when typed, through the `Resolve` seam: the `Store` (the macOS
+  Keychain behind the `keychain` feature; `MemoryStore` in tests) first, then a provider command
+  from `providers.json`. A value lives only in `SecretValue` (zeroized, redacted `Debug`), is put
+  into a `Command` by `Pilot::perform_typing` at the last moment and wiped after, and is spoken of
+  as `‹secret:<name>›`. A device error raised while typing one is dropped, not wrapped (`adb`
+  repeats its arguments). The pilot types a secret only into a row `Snapshot::is_protected` marks
+  (Android `password`, browser `read::secret_field`), and presses a secret PIN's keys itself so
+  the model never sees them. The real-Keychain test is `#[ignore]`d: `cargo test --all-features
+  --test secret -- --ignored`.
 - **`cli`**: a hand-written argument parser (no clap). Parsing is kept separate from execution so
   it can be tested. The browser flags parse into an optional `BrowserTarget` on `Run`, `Observe`
   and `Devices`; `main.rs` connects once (attach mode raises Chrome's prompt on every handshake,
