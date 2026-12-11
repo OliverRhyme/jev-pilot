@@ -277,6 +277,10 @@ test("a policy file not in the install's shape refuses everything that drives a 
   }
   // A field an earlier install wrote is passed over.
   assert.equal(policy.policyProblem({ sites: [], owner_tabs: "never", install: "protected" }), null);
+  // What happens to the run's own tabs is optional, and only keep or close.
+  assert.equal(policy.policyProblem({ sites: [], owner_tabs: "group", run_tabs: "close" }), null);
+  assert.equal(policy.policyProblem({ sites: [], owner_tabs: "group", run_tabs: "keep" }), null);
+  assert.match(policy.policyProblem({ sites: [], owner_tabs: "group", run_tabs: "all" }), /run_tabs/);
 });
 
 test("a request of a kind the run does not make is refused", () => {

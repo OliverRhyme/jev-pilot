@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::browser::bridge::{EXTENSION_ID, HOST_NAME};
 use crate::browser::discover::Os;
-use crate::cli::OwnerTabs;
+use crate::cli::{OwnerTabs, RunTabs};
 use crate::peer::Expected;
 
 /// `parts` joined onto `base` with `os`'s separator, whatever this program
@@ -189,6 +189,14 @@ pub fn with_site(policy: &Value, origin: &str, add: bool) -> Value {
 pub fn with_owner_tabs(policy: &Value, rule: OwnerTabs) -> Value {
     let mut policy = policy.clone();
     policy["owner_tabs"] = serde_json::to_value(rule).unwrap_or_default();
+    policy
+}
+
+/// `policy` with its rule for the tabs a run opened set.
+#[must_use]
+pub fn with_run_tabs(policy: &Value, rule: RunTabs) -> Value {
+    let mut policy = policy.clone();
+    policy["run_tabs"] = serde_json::to_value(rule).unwrap_or_default();
     policy
 }
 
@@ -831,6 +839,9 @@ pub fn status_lines(status: &Status) -> Result<Vec<String>, String> {
         });
         if let Some(rule) = policy.get("owner_tabs").and_then(Value::as_str) {
             lines.push(format!("owner tabs : {rule}"));
+        }
+        if let Some(rule) = policy.get("run_tabs").and_then(Value::as_str) {
+            lines.push(format!("run tabs   : {rule}"));
         }
     }
     lines.push(if status.host_answers {

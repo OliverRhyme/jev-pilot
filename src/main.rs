@@ -1331,6 +1331,9 @@ mod bridge {
             ExtensionCommand::OwnerTabs(rule) => {
                 edit_policy(|policy| install::with_owner_tabs(policy, rule))
             }
+            ExtensionCommand::RunTabs(rule) => {
+                edit_policy(|policy| install::with_run_tabs(policy, rule))
+            }
         }
     }
 

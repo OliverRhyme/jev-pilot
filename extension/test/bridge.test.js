@@ -55,6 +55,27 @@ test("release lets go of every tab the run holds, and closes none", async () => 
   assert.equal(fake.calls.some(([call]) => call === "tabs.remove"), false);
 });
 
+test("release closes the tabs the run opened when the policy says so, and no other", async () => {
+  const { fake, bridge } = bridged({ policy: { sites: [], owner_tabs: "group", run_tabs: "close" } });
+  await bridge.receive(started);
+  await bridge.receive({ type: "request", id: 1, op: "create", url: "https://github.com/" });
+  await settle();
+  const opened = fake.calls.find(([call]) => call === "tabs.create") && [...fake.state.tabs.keys()];
+  await attachedTo(fake, bridge, 7);
+  await bridge.receive({ type: "release" });
+  const removed = fake.calls.filter(([call]) => call === "tabs.remove").map(([, ids]) => ids);
+  assert.deepEqual(removed, [opened], "only the tab the run opened, not tab 7");
+});
+
+test("release keeps the tabs the run opened when the policy says keep", async () => {
+  const { fake, bridge } = bridged({ policy: { sites: [], owner_tabs: "group", run_tabs: "keep" } });
+  await bridge.receive(started);
+  await bridge.receive({ type: "request", id: 1, op: "create", url: "https://github.com/" });
+  await settle();
+  await bridge.receive({ type: "release" });
+  assert.equal(fake.calls.some(([call]) => call === "tabs.remove"), false);
+});
+
 test("losing the connection lets go of every tab, as release does", async () => {
   const { fake, bridge } = bridged();
   await bridge.receive(started);

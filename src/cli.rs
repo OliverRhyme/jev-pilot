@@ -102,6 +102,19 @@ pub enum ExtensionCommand {
     },
     /// Say which of the owner's own tabs `--tab` may take.
     OwnerTabs(OwnerTabs),
+    /// Say whether the tabs a run opened are closed when it ends.
+    RunTabs(RunTabs),
+}
+
+/// What happens, in extension mode, to the tabs a run opened when it ends.
+/// The owner's own tabs are never closed either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunTabs {
+    /// Left open in the "jev-pilot" tab group, as before.
+    Keep,
+    /// Closed, so that runs one after another do not pile tabs up.
+    Close,
 }
 
 /// Which of the owner's tabs, not opened by a run, a run may take with
@@ -461,6 +474,19 @@ fn extension(mut args: impl Iterator<Item = String>) -> Result<Invocation, CliEr
                     _ => {
                         return Err(CliError::BadValue {
                             flag: "owner-tabs",
+                            got,
+                        });
+                    }
+                })
+            }
+            "run-tabs" => {
+                let got = value(&mut args, "run-tabs")?;
+                ExtensionCommand::RunTabs(match got.as_str() {
+                    "keep" => RunTabs::Keep,
+                    "close" => RunTabs::Close,
+                    _ => {
+                        return Err(CliError::BadValue {
+                            flag: "run-tabs",
                             got,
                         });
                     }
@@ -838,6 +864,9 @@ USAGE
   jev-pilot extension policy owner-tabs group|never
                                       whether --tab may take your own tabs in the
                                       'jev-pilot' tab group
+  jev-pilot extension policy run-tabs keep|close
+                                      whether the tabs a run opened are closed
+                                      when it ends (your own tabs never are)
   jev-pilot mcp                       serve MCP over stdio, for an agent to drive runs
   jev-pilot update                    update to the latest release
   jev-pilot --version                 say which version this is

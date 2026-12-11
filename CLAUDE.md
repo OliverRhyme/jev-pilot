@@ -171,7 +171,7 @@ screen, and the loop does not know which it is driving.
   and `Devices`; `main.rs` connects once (attach mode raises Chrome's prompt on every handshake,
   so it never probes or retries), checks the endpoint is Chrome, and runs the same loop. The
   `extension` subcommand (`install`, `status`, `uninstall`, `log`, `policy sites
-  add|remove <origin>`, `policy owner-tabs group|never`) and host mode parse into their own
+  add|remove <origin>`, `policy owner-tabs group|never`, `policy run-tabs keep|close`) and host mode parse into their own
   `Invocation`s.
 
 ## The Chrome extension (`extension/`)

@@ -119,6 +119,14 @@ export function fakeChrome({ version = "0.1.3", paused = false } = {}) {
         }
         return groupId;
       },
+      remove(ids) {
+        calls.push(["tabs.remove", ids]);
+        return answer("tabs.remove", () => {
+          for (const id of [ids].flat()) {
+            state.tabs.delete(id);
+          }
+        });
+      },
       onCreated: event("tabs.onCreated"),
       onRemoved: event("tabs.onRemoved"),
     },

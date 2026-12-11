@@ -2,7 +2,7 @@
 
 use jev_pilot::act::Operation;
 use jev_pilot::cli::{
-    BrowserMode, BrowserTarget, CliError, ExtensionCommand, Invocation, OwnerTabs, parse,
+    BrowserMode, BrowserTarget, CliError, ExtensionCommand, Invocation, OwnerTabs, RunTabs, parse,
 };
 
 fn parsed(words: &[&str]) -> Invocation {
@@ -765,6 +765,14 @@ fn the_extension_policy_is_edited_from_the_command_line() {
         extension(&["policy", "owner-tabs", "never"]),
         ExtensionCommand::OwnerTabs(OwnerTabs::Never)
     );
+    assert_eq!(
+        extension(&["policy", "run-tabs", "keep"]),
+        ExtensionCommand::RunTabs(RunTabs::Keep)
+    );
+    assert_eq!(
+        extension(&["policy", "run-tabs", "close"]),
+        ExtensionCommand::RunTabs(RunTabs::Close)
+    );
 }
 
 #[test]
@@ -784,6 +792,7 @@ fn a_bad_extension_command_is_refused() {
             "https://example.test",
         ],
         &["extension", "policy", "owner-tabs", "always"],
+        &["extension", "policy", "run-tabs", "all"],
     ] {
         assert!(
             parse(words.iter().map(|w| (*w).to_owned())).is_err(),

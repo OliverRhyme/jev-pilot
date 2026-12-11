@@ -9,7 +9,7 @@
 
 use jev_pilot::browser::discover::Os;
 use jev_pilot::browser::install::{InstallRecord, Layout, Step, host_manifest, plan};
-use jev_pilot::cli::OwnerTabs;
+use jev_pilot::cli::{OwnerTabs, RunTabs};
 use jev_pilot::peer::{Expected, LinuxPin, MacosPin, Sha256Digest, WindowsPin};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -198,7 +198,7 @@ fn install_json_for_another_extension_id_is_refused() {
 
 // --- policy.json ---
 
-use jev_pilot::browser::install::{policy_for_install, with_owner_tabs, with_site};
+use jev_pilot::browser::install::{policy_for_install, with_owner_tabs, with_run_tabs, with_site};
 
 #[test]
 fn a_new_install_writes_the_default_policy() {
@@ -247,6 +247,15 @@ fn the_owner_tabs_rule_is_set() {
     assert_eq!(
         with_owner_tabs(&policy, OwnerTabs::Never),
         json!({"sites": [], "owner_tabs": "never"})
+    );
+}
+
+#[test]
+fn the_run_tabs_rule_is_set_and_the_rest_kept() {
+    let policy = json!({"sites": ["https://github.com"], "owner_tabs": "group"});
+    assert_eq!(
+        with_run_tabs(&policy, RunTabs::Close),
+        json!({"sites": ["https://github.com"], "owner_tabs": "group", "run_tabs": "close"})
     );
 }
 
