@@ -162,6 +162,7 @@ fn resolver_with(store: MemoryStore, providers: &[(&str, Vec<String>)]) -> Resol
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "the test providers run through sh")]
 fn the_store_is_asked_first_then_a_provider_of_the_same_name() {
     let resolver = resolver_with(
         store_with("both", "from-the-store"),
@@ -191,6 +192,7 @@ fn a_secret_nobody_has_names_the_reference() {
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "the test providers run through sh")]
 fn a_failing_provider_names_the_reference_and_never_what_it_printed() {
     let resolver = resolver_with(
         MemoryStore::default(),
@@ -876,6 +878,7 @@ impl Device for CodeForm {
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "the test providers run through sh")]
 fn a_one_time_code_from_a_provider_is_typed_into_the_box_for_it() {
     let (judge, seen) = scripted(vec![
         answer("type_text", None, Some("A1"), 0.02),
