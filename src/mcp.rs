@@ -340,11 +340,7 @@ impl Pilot {
                 "could not make a desk for {name}: {error}"
             )));
         }
-        // The goal is the one positional and must stay last.
-        let goal = line.pop().unwrap_or_default();
-        line.push("--desk".to_owned());
-        line.push(desk.display().to_string());
-        line.push(goal);
+        line = with_desk(line, &desk);
 
         // Kept, because it is where the run says what it is doing and how it
         // ended. Thrown away, a finished run could not say how it went.
@@ -806,13 +802,17 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
         ));
     }
     let mut args = Vec::new();
-    if let Some(device) = text("device") {
-        args.push("--device".to_owned());
-        args.push(device);
+    // A subcommand is only recognised as the first word, so the device goes
+    // after it; a run has no subcommand and takes the device first.
+    let device_flags: Vec<String> =
+        text("device").map_or_else(Vec::new, |device| vec!["--device".to_owned(), device]);
+    if tool == "start_run" {
+        args.extend(device_flags.iter().cloned());
     }
     match tool {
         "observe" | "devices" => {
             args.push(tool.to_owned());
+            args.extend(device_flags.iter().cloned());
             if let Some(browser) = browser {
                 browser_flags(browser, &mut args);
                 // Each look is a new connection, so the owner clicks Allow
@@ -826,6 +826,7 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
         }
         "helper" => {
             args.push("helper".to_owned());
+            args.extend(device_flags.iter().cloned());
             if arguments
                 .get("install")
                 .and_then(serde_json::Value::as_bool)
@@ -1001,6 +1002,26 @@ pub fn answer_from(arguments: &serde_json::Value) -> Option<serde_json::Value> {
         answer.insert("text".to_owned(), text.into());
     }
     (!answer.is_empty()).then_some(serde_json::Value::Object(answer))
+}
+
+/// A run's command line with the desk it reports to.
+///
+/// The goal is the one positional and must stay last, after the `--` that
+/// ends the options: a flag put after it would be read as another goal.
+#[must_use]
+pub fn with_desk(mut line: Vec<String>, desk: &std::path::Path) -> Vec<String> {
+    let goal = line.pop().unwrap_or_default();
+    let options_ended = line.last().map(String::as_str) == Some("--");
+    if options_ended {
+        line.pop();
+    }
+    line.push("--desk".to_owned());
+    line.push(desk.display().to_string());
+    if options_ended {
+        line.push("--".to_owned());
+    }
+    line.push(goal);
+    line
 }
 
 /// The program to run for each tool call: this one.

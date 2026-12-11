@@ -228,6 +228,40 @@ fn a_fully_covered_row_is_refused() {
     assert!(snapshot.tap_point(hidden).is_err());
 }
 
+/// A dialog's own rows stay tappable when a reader lists the full-screen
+/// "Dismiss" barrier behind the dialog after them (Flutter's modal barrier).
+#[test]
+fn a_dismiss_barrier_listed_after_a_dialog_does_not_cover_it() {
+    let snapshot = Snapshot::new(vec![
+        Element {
+            label: "OK".into(),
+            detail: None,
+            editable: false,
+            bounds: Bounds {
+                left: 600,
+                top: 1500,
+                right: 800,
+                bottom: 1600,
+            },
+        },
+        Element {
+            label: "Dismiss".into(),
+            detail: None,
+            editable: false,
+            bounds: Bounds {
+                left: 0,
+                top: 0,
+                right: 1080,
+                bottom: 2400,
+            },
+        },
+    ])
+    .expect("a screen");
+
+    let (ok, _) = snapshot.refs().next().expect("the dialog's OK");
+    assert!(snapshot.tap_point(ok).is_ok());
+}
+
 /// A screen caught mid-transition parses to nothing actionable. That is not a
 /// decision for a model to make — there is no row to choose and no operation
 /// that helps — so a reader must look again rather than hand it over. Measured
