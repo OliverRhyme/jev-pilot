@@ -931,3 +931,41 @@ fn a_one_time_code_is_refused_for_a_name_or_a_mobile_number() {
         assert_eq!(pilot.device().typed, [] as [String; 0], "{field}");
     }
 }
+
+/// On the real app the box names nothing: the words "Enter the code we sent"
+/// are a sibling on the screen. The one unnamed box on such a screen is the
+/// code box; on a screen that says nothing of a code it is not.
+#[test]
+fn an_unnamed_box_on_a_screen_asking_for_a_code_takes_a_secret() {
+    use jev_pilot::platform::Platform as _;
+    let box_and = |words: &str| {
+        format!(
+            "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">\
+             <node index=\"0\" text=\"\" resource-id=\"\" class=\"android.widget.FrameLayout\" \
+             package=\"ph.example.bank\" content-desc=\"\" checkable=\"false\" checked=\"false\" \
+             clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" \
+             scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" \
+             visible-to-user=\"true\" bounds=\"[0,0][1000,2000]\" drawing-order=\"0\">\
+             <node index=\"0\" text=\"{words}\" resource-id=\"\" class=\"android.view.View\" \
+             package=\"ph.example.bank\" content-desc=\"\" checkable=\"false\" checked=\"false\" \
+             clickable=\"false\" enabled=\"true\" focusable=\"false\" focused=\"false\" \
+             scrollable=\"false\" long-clickable=\"false\" password=\"false\" selected=\"false\" \
+             visible-to-user=\"true\" bounds=\"[0,0][1000,100]\" drawing-order=\"0\" />{}</node></hierarchy>",
+            android_field("", "", "", 300)
+        )
+    };
+    let on_code_screen = Android
+        .parse_hierarchy(&box_and("Enter the code we sent"))
+        .expect("parses");
+    let (code_box, _) = on_code_screen
+        .refs()
+        .find(|(_, e)| e.editable)
+        .expect("a box");
+    assert!(on_code_screen.is_protected(code_box).expect("live"));
+
+    let elsewhere = Android
+        .parse_hierarchy(&box_and("Tell us who you are"))
+        .expect("parses");
+    let (other_box, _) = elsewhere.refs().find(|(_, e)| e.editable).expect("a box");
+    assert!(!elsewhere.is_protected(other_box).expect("live"));
+}
