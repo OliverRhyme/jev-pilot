@@ -623,6 +623,15 @@ pub enum Indecision {
     /// The screen is warning the user off, and going on past it is a person's
     /// decision, however sure the model is.
     Warned,
+    /// A secret was to be typed into a field the screen does not mark as a
+    /// password, PIN or one-time-code field. A password once landed in a
+    /// "First name" field; a secret goes only where the screen says one goes.
+    NotASecretField {
+        /// The secret, as a run speaks of it: `‹secret:<name>›`.
+        reference: Box<str>,
+        /// The field it was to go into.
+        field: Box<str>,
+    },
 }
 
 impl fmt::Display for Indecision {
@@ -641,6 +650,11 @@ impl fmt::Display for Indecision {
             ),
             Self::NoTarget => write!(f, "the operation needs a target and none was chosen"),
             Self::Covered => write!(f, "the row chosen is covered by what is drawn over it"),
+            Self::NotASecretField { reference, field } => write!(
+                f,
+                "{reference} was to be typed into {field}, which the screen does not mark as a \
+                 password, PIN or one-time-code field; a secret is typed only into one that is"
+            ),
             Self::Warned => write!(
                 f,
                 "the screen is a warning asking whether to go on, and that is for a person to decide"

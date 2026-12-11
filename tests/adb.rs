@@ -428,3 +428,19 @@ fn the_browser_commands_are_refused_on_a_phone() {
         );
     }
 }
+
+/// `input text` adds to whatever the field holds, where the helper's
+/// `ACTION_SET_TEXT` replaces it. Clearing first makes the two paths agree,
+/// and keeps a retyped password from landing after the one already there.
+#[test]
+fn a_field_is_cleared_before_text_is_typed_into_it() {
+    let args = adb().clear_field_args();
+    assert_eq!(
+        &args[..5],
+        ["-s", "SERIAL123", "shell", "input", "keyevent"]
+    );
+    assert_eq!(args[5], "KEYCODE_MOVE_END");
+    let deletes = args[6..].iter().filter(|key| *key == "KEYCODE_DEL").count();
+    assert_eq!(deletes, args.len() - 6, "{args:?}");
+    assert!(deletes >= 64, "{deletes}");
+}

@@ -916,3 +916,50 @@ fn a_row_is_never_named_at_length() {
         detail.chars().count()
     );
 }
+
+/// Where a secret may be typed in a page: a password field, and a field the
+/// page marks, or plainly names, as one for a one-time code.
+#[test]
+fn password_and_one_time_code_fields_are_secret_fields() {
+    use jev_pilot::browser::read::secret_field;
+    let field = |tag: &str, attrs: &[(&str, &str)]| {
+        let attrs: Vec<(String, String)> = attrs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        secret_field(tag, |name| {
+            attrs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        })
+    };
+    assert!(field("INPUT", &[("type", "password")]));
+    assert!(field("input", &[("type", "PASSWORD")]));
+    assert!(field("INPUT", &[("autocomplete", "one-time-code")]));
+    assert!(field(
+        "INPUT",
+        &[
+            ("type", "text"),
+            ("autocomplete", "section-x one-time-code")
+        ]
+    ));
+    assert!(field("INPUT", &[("inputmode", "numeric"), ("name", "otp")]));
+    assert!(field("INPUT", &[("id", "verification-code")]));
+    assert!(field(
+        "INPUT",
+        &[("type", "tel"), ("aria-label", "Enter your 2FA code")]
+    ));
+    assert!(field("INPUT", &[("name", "totpCode")]));
+
+    assert!(!field("INPUT", &[("name", "first_name")]));
+    assert!(!field(
+        "INPUT",
+        &[("type", "email"), ("autocomplete", "username")]
+    ));
+    assert!(!field("INPUT", &[("type", "checkbox"), ("name", "otp")]));
+    assert!(!field("INPUT", &[("name", "shipping")]));
+    assert!(!field("INPUT", &[("name", "spinner")]));
+    assert!(!field("TEXTAREA", &[("name", "otp")]));
+    assert!(!field("SELECT", &[("name", "pin")]));
+}

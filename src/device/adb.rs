@@ -159,6 +159,24 @@ impl Adb {
         Ok(self.targeted(&["shell", "input", "text", &shell_quote(text)]))
     }
 
+    /// How many characters [`Adb::clear_field_args`] deletes.
+    pub const CLEARED_CHARS: usize = 64;
+
+    /// Empty the focused field: move to its end, then delete back over what
+    /// it holds.
+    ///
+    /// `input text` adds to whatever a field holds, where the helper's
+    /// `ACTION_SET_TEXT` replaces it; clearing first makes the two paths agree,
+    /// and keeps a retyped password from landing after the one already there.
+    /// A password field does not say how much it holds, so a fixed run of
+    /// deletes is sent, in one invocation; on an empty field they do nothing.
+    #[must_use]
+    pub fn clear_field_args(&self) -> Vec<String> {
+        let mut keys = vec!["shell", "input", "keyevent", "KEYCODE_MOVE_END"];
+        keys.extend(std::iter::repeat_n("KEYCODE_DEL", Self::CLEARED_CHARS));
+        self.targeted(&keys)
+    }
+
     /// Perform a system gesture.
     ///
     /// `AppSwitcher` is expressed as a key event here, which is correct on
@@ -1554,7 +1572,9 @@ impl super::Device for AdbDevice {
         let args = match command {
             super::Command::Tap(point) => self.adb.tap_args(*point),
             super::Command::TypeText { text, .. } => {
-                self.adb.type_text_args(text).map_err(AdbError::Text)?
+                let typing = self.adb.type_text_args(text).map_err(AdbError::Text)?;
+                Self::run(&self.adb.clear_field_args())?;
+                typing
             }
             // Gesture navigation has no recents key binding, so the key event
             // is accepted and does nothing. Swipe instead.

@@ -11,9 +11,11 @@ use crate::act::{
 use crate::device::{Command, Device, command_for};
 use crate::judgment::{Confidence, Criterion, Progress};
 use crate::platform::Platform;
+use crate::secret::{Name, NameError, Resolve, SecretValue, Typed, TypingError};
 use crate::snapshot::{Bounds, Dialog, Element, ElementRef, Snapshot, TapError};
 use crate::step::{StepAnswers, StepQuestions};
 use core::fmt;
+use zeroize::{Zeroize as _, Zeroizing};
 
 /// Something that can answer a step's questions.
 pub trait Judge {
@@ -331,6 +333,8 @@ pub enum RunError<D, J, X, C> {
     Composition(C),
     /// An action could not be turned into a point on the screen.
     Unreachable(TapError),
+    /// A secret could not be typed. Names the reference, never the value.
+    Secret(TypingError),
 }
 
 impl<D: fmt::Display, J: fmt::Display, X: fmt::Display, C: fmt::Display> fmt::Display
@@ -343,6 +347,7 @@ impl<D: fmt::Display, J: fmt::Display, X: fmt::Display, C: fmt::Display> fmt::Di
             Self::Escalation(inner) => write!(f, "escalation: {inner}"),
             Self::Composition(inner) => write!(f, "composing text: {inner}"),
             Self::Unreachable(inner) => write!(f, "{inner}"),
+            Self::Secret(inner) => write!(f, "{inner}"),
         }
     }
 }
@@ -361,7 +366,38 @@ where
             Self::Escalation(inner) => Some(inner),
             Self::Composition(inner) => Some(inner),
             Self::Unreachable(inner) => Some(inner),
+            Self::Secret(inner) => Some(inner),
         }
+    }
+}
+
+impl fmt::Debug for StepReport<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let chosen: &dyn fmt::Debug = match (&self.secret, &self.chosen) {
+            (Some(said), _) => said,
+            (None, chosen) => chosen,
+        };
+        f.debug_struct("StepReport")
+            .field("index", &self.index)
+            .field("rows", &self.rows)
+            .field("says", &self.says)
+            .field("unavailable", &self.unavailable)
+            .field("repeating", &self.repeating)
+            .field("app", &self.app)
+            .field("url", &self.url)
+            .field("chosen", chosen)
+            .field("operation_confidence", &self.operation_confidence)
+            .field("target_confidence", &self.target_confidence)
+            .field("goal_met", &self.goal_met)
+            .field("is_error_screen", &self.is_error_screen)
+            .field("outcome", &self.outcome)
+            .field("acted", &self.acted)
+            .field("read_ms", &self.read_ms)
+            .field("step_ms", &self.step_ms)
+            .field("waited_ms", &self.waited_ms)
+            .field("judged_ms", &self.judged_ms)
+            .field("settled_ms", &self.settled_ms)
+            .finish()
     }
 }
 
@@ -370,7 +406,10 @@ where
 /// A run that ends uncertain or out of steps is only diagnosable if the screens
 /// it saw are visible, so the loop reports each step rather than only its
 /// verdict.
-#[derive(Debug)]
+///
+/// `Debug` is written out so that a step which pressed a key of a secret PIN
+/// shows what [`StepReport::secret`] says rather than the row it chose, which
+/// is named by its digit.
 pub struct StepReport<'s> {
     /// Which step this is, counting from one.
     pub index: u32,
@@ -399,6 +438,9 @@ pub struct StepReport<'s> {
     pub url: Option<&'s str>,
     /// What the model chose, if it was certain enough to act.
     pub chosen: Option<&'s Act>,
+    /// What the step did, when it typed a secret or pressed one of its keys:
+    /// say this rather than `chosen`, whose row is a secret PIN's digit.
+    pub secret: Option<String>,
     /// How sure the model was about *what* to do.
     pub operation_confidence: Confidence,
     /// How sure it was about *which row*, when it named one.
@@ -528,13 +570,24 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     /// The goal's steps in order, when the caller gave them.
     plan: Vec<Box<str>>,
     /// Keys to press in order on a keypad, one per label.
-    keys: Vec<Box<str>>,
+    ///
+    /// Zeroed when dropped or replaced: for a secret PIN these are its digits.
+    keys: Zeroizing<Vec<String>>,
     /// Names of the fields the caller supplied words for, lowercased.
     supplied: Vec<Box<str>>,
     /// The addresses the caller allows a browser to be sent to.
     destinations: Vec<Box<str>>,
     /// What the device said the last action did, for the step report.
     outcome: Option<Box<str>>,
+    /// Where secret references are looked up when they are typed.
+    secrets: Option<Box<dyn Resolve + 'p>>,
+    /// The secret the keys are, when the caller named one rather than giving
+    /// them; looked up once its pad is on screen.
+    secret_keys: Option<Result<Name, NameError>>,
+    /// How this step's act is to be described, when it typed a secret or
+    /// pressed one of its keys: the act itself names the row, and a key's
+    /// row is its digit.
+    secret_shown: Option<String>,
 }
 
 impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
@@ -566,6 +619,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             supplied: self.supplied,
             destinations: self.destinations,
             outcome: self.outcome,
+            secrets: self.secrets,
+            secret_keys: self.secret_keys,
+            secret_shown: self.secret_shown,
         }
     }
 
@@ -595,6 +651,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             supplied: self.supplied,
             destinations: self.destinations,
             outcome: self.outcome,
+            secrets: self.secrets,
+            secret_keys: self.secret_keys,
+            secret_shown: self.secret_shown,
         }
     }
 }
@@ -617,10 +676,13 @@ impl<'p, D: Device, J: Judge> Pilot<'p, D, J, Halt, Mute> {
             observer: None,
             acted: 0,
             plan: Vec::new(),
-            keys: Vec::new(),
+            keys: Zeroizing::new(Vec::new()),
             supplied: Vec::new(),
             destinations: Vec::new(),
             outcome: None,
+            secrets: None,
+            secret_keys: None,
+            secret_shown: None,
         }
     }
 }
@@ -755,12 +817,30 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     /// any it deleted, starting over whenever the pad leaves the screen — and
     /// names the next key, and Jev is left to find it and to judge that this
     /// is the moment to press it.
+    ///
+    /// `secret:<name>` names a secret PIN instead (see [`crate::secret`]). It
+    /// is looked up when a pad of all ten digits is first on screen, and its
+    /// keys are never named to the model: the model judges that a key is due,
+    /// by tapping any key of the pad, and code presses the right one.
     #[must_use]
     pub fn entering_keys(mut self, keys: &str) -> Self {
-        self.keys = keys
-            .chars()
-            .map(|key| key.to_string().into_boxed_str())
-            .collect();
+        let (keys, secret) = match crate::secret::parse(keys) {
+            Ok(Typed::Literal(words)) => (words.chars().map(String::from).collect(), None),
+            Ok(Typed::Secret(name)) => (Vec::new(), Some(Ok(name))),
+            Err(bad) => (Vec::new(), Some(Err(bad))),
+        };
+        self.keys = Zeroizing::new(keys);
+        self.secret_keys = secret;
+        self
+    }
+
+    /// Look secret references up here, at the moment they are typed.
+    ///
+    /// Without it a run that meets a reference stops and says so, rather than
+    /// typing the reference itself.
+    #[must_use]
+    pub fn resolving_secrets(mut self, secrets: impl Resolve + 'p) -> Self {
+        self.secrets = Some(Box::new(secrets));
         self
     }
 
@@ -999,6 +1079,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             app: snapshot.app(),
             url: snapshot.url(),
             chosen,
+            secret: self.secret_shown.clone(),
             operation_confidence: answers.operation.confidence,
             target_confidence: answers.tap_target.as_ref().map(|chosen| chosen.confidence),
             goal_met: answers.goal_met.progress(),
@@ -1094,6 +1175,101 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     /// named could not be resolved through this screen's catalog. A second
     /// opinion is bound by exactly the constraints Jev was, so it can widen who
     /// decides without widening what may happen.
+    /// The value of a secret, from whatever this run looks secrets up in.
+    fn look_up(&self, name: &Name) -> Result<SecretValue, Failure<D, J, X, C>> {
+        let secrets = self
+            .secrets
+            .as_ref()
+            .ok_or_else(|| RunError::Secret(TypingError::NoStore { name: name.clone() }))?;
+        secrets
+            .resolve(name)
+            .map_err(|failure| RunError::Secret(TypingError::Unresolved(failure)))
+    }
+
+    /// Carry a command out, putting a secret's value in place of its
+    /// reference at the last moment, and the words of an escaped literal in
+    /// place of the escape.
+    ///
+    /// Returns the secret typed, if one was, so what the device says about it
+    /// can be redacted and checked. The command holding the value is wiped as
+    /// soon as the device has it, and the device's own error is not kept:
+    /// `adb` puts the text it was given in its errors.
+    fn perform_typing(&mut self, command: &Command) -> Result<TypedSecret, Failure<D, J, X, C>> {
+        let words = match command {
+            Command::TypeText { text, .. } | Command::Fill { text, .. } => Some(&**text),
+            Command::Dialog(DialogReply::Accept { words: Some(words) }) => Some(&**words),
+            _ => None,
+        };
+        let parsed = words.map(crate::secret::parse);
+        match parsed {
+            None => {
+                self.device.perform(command).map_err(RunError::Device)?;
+                Ok(None)
+            }
+            Some(Ok(Typed::Literal(literal))) => {
+                if words == Some(&*literal) {
+                    self.device.perform(command).map_err(RunError::Device)?;
+                } else {
+                    self.device
+                        .perform(&with_text(command, literal.as_ref().into()))
+                        .map_err(RunError::Device)?;
+                }
+                Ok(None)
+            }
+            Some(Ok(Typed::Secret(name))) => {
+                if matches!(command, Command::Dialog(_)) {
+                    return Err(RunError::Secret(TypingError::NotASecretField { name }));
+                }
+                let value = self.look_up(&name)?;
+                let filled = with_text(command, value.expose().into());
+                let done = self.device.perform(&filled);
+                wipe(filled);
+                if done.is_err() {
+                    return Err(RunError::Secret(TypingError::Device { name }));
+                }
+                Ok(Some((name, value)))
+            }
+            Some(Err(bad)) => Err(RunError::Secret(TypingError::BadReference(bad))),
+        }
+    }
+
+    /// Check a field a secret was typed into holds that many characters, where
+    /// the screen shows it as dots, so typing that added to what was there is
+    /// caught rather than submitted. A field that shows nothing to count —
+    /// the helper never reads a password field — is taken as it is.
+    fn verify_typed(
+        &mut self,
+        before: &Snapshot,
+        act: &Act,
+        name: &Name,
+        value: &SecretValue,
+    ) -> Result<(), Failure<D, J, X, C>> {
+        let Act::TypeText { into, .. } = act else {
+            return Ok(());
+        };
+        let Ok(field) = before.resolve(*into) else {
+            return Ok(());
+        };
+        let now = self.device.observe().map_err(RunError::Device)?;
+        let shown = now
+            .refs()
+            .find(|(_, element)| element.bounds == field.bounds)
+            .and_then(|(_, element)| {
+                [Some(&*element.label), element.detail.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(dots)
+            });
+        match shown {
+            Some(shown) if shown != value.chars() => Err(RunError::Secret(TypingError::Mismatch {
+                name: name.clone(),
+                typed: value.chars(),
+                shown,
+            })),
+            _ => Ok(()),
+        }
+    }
+
     fn consult(
         &mut self,
         at: &Taken<'_>,
@@ -1212,6 +1388,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     #[allow(clippy::too_many_lines)]
     pub fn pursue(&mut self, goal: &str) -> RunResult<D, J, X, C> {
         self.acted = 0;
+        match &self.secret_keys {
+            Some(Err(bad)) => return Err(RunError::Secret(TypingError::BadReference(bad.clone()))),
+            // Looked up afresh each run: a provider's value may have changed.
+            Some(Ok(_)) => self.keys = Zeroizing::new(Vec::new()),
+            None => {}
+        }
         let mut previous: Option<String> = None;
         // What the run has done lately, oldest first. One step of memory is
         // enough to tell an action that worked from one that did not; it is
@@ -1299,6 +1481,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // that touches nothing settles nothing.
             let mut settled_ms = 0_u64;
             self.outcome = None;
+            self.secret_shown = None;
             let mut snapshot = self.device.observe().map_err(RunError::Device)?;
             // A sheet whose scrim renders before its contents offers exactly
             // one row, and that row is the way out of it. Acting then taps
@@ -1352,6 +1535,20 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             let recent: Vec<&str> = so_far.iter().map(String::as_str).collect();
             // A pad that has left the screen has been submitted, or cleared by
             // whatever replaced it; the next one starts from nothing.
+            // A secret PIN is looked up once its pad is on screen and not
+            // before: a provider's code may only exist by then.
+            if self.keys.is_empty()
+                && let Some(Ok(name)) = &self.secret_keys
+                && ('0'..='9').all(|digit| {
+                    catalog
+                        .rows()
+                        .any(|(_, text)| text.trim().chars().eq(core::iter::once(digit)))
+                })
+            {
+                let value = self.look_up(name)?;
+                self.keys = Zeroizing::new(value.expose().chars().map(String::from).collect());
+            }
+            let hidden = matches!(self.secret_keys, Some(Ok(_)));
             let keypad_here = !self.keys.is_empty()
                 && self
                     .keys
@@ -1360,7 +1557,21 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             if !keypad_here {
                 entered = 0;
             }
-            let sequence = sequence_on(&self.keys, entered, &catalog);
+            let sequence = sequence_on(&self.keys, entered, &catalog).map(|named| {
+                if hidden {
+                    // Counted, never named: the keys of a secret PIN are not
+                    // the model's to know.
+                    serde_json::json!({
+                        "entering": "a PIN that is kept secret, so its keys are not named. \
+                                     When the next key is due, tap any key of the pad: \
+                                     the run presses the right one itself",
+                        "entered_so_far": entered,
+                        "keys_left": self.keys.len().saturating_sub(entered),
+                    })
+                } else {
+                    named
+                }
+            });
             let fields: Vec<(ElementRef, &Element)> = snapshot
                 .refs()
                 .filter(|(_, element)| element.editable)
@@ -1389,7 +1600,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .collect();
             let fill_in = (self.types && fillable.len() == 1).then(|| fillable[0]);
             let mut questions = StepQuestions::planned(goal, &self.plan, &catalog, &self.criteria);
-            if sequence.is_some() {
+            if sequence.is_some() && !hidden {
                 questions = questions.pointing_at_next_key();
             }
 
@@ -1750,7 +1961,54 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         .map_err(RunError::Composition);
                     waited.set(waited.get().saturating_add(elapsed_ms(asking)));
                     let text = text?;
-                    Act::TypeText { into, text }
+                    // A password once landed in a "First name" field. A
+                    // secret goes only where the screen says a password, a
+                    // PIN or a one-time code goes; anywhere else is a
+                    // question for whoever is there, and the end of the run
+                    // when nobody chooses something else.
+                    match crate::secret::reference(&text) {
+                        Some(name) if !snapshot.is_protected(into).unwrap_or(false) => {
+                            let because = Indecision::NotASecretField {
+                                reference: name.shown().into(),
+                                field: field.describe().into(),
+                            };
+                            let taken = Taken {
+                                goal,
+                                step: index,
+                                snapshot: &snapshot,
+                                catalog: &catalog,
+                                answers: &answers,
+                                previous: previous.as_deref(),
+                                lately: &recent,
+                            };
+                            let asking = std::time::Instant::now();
+                            let answered = self.consult(&taken, &because);
+                            waited.set(waited.get().saturating_add(elapsed_ms(asking)));
+                            if let Some(Decision::Ready(act)) = answered? {
+                                act
+                            } else {
+                                self.report(
+                                    index,
+                                    &snapshot,
+                                    &answers,
+                                    None,
+                                    Went {
+                                        repeating: repeated,
+                                        acted: false,
+                                    },
+                                    Spent {
+                                        read_ms,
+                                        step_ms: elapsed_ms(began),
+                                        waited_ms: waited.get(),
+                                        judged_ms,
+                                        settled_ms,
+                                    },
+                                );
+                                return Ok(Ending::Uncertain { because });
+                            }
+                        }
+                        _ => Act::TypeText { into, text },
+                    }
                 }
                 // The same handover as a field, with the prompt's own question
                 // standing where a field's name would: whoever writes the
@@ -1779,9 +2037,34 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         })
                         .map_err(RunError::Composition);
                     waited.set(waited.get().saturating_add(elapsed_ms(asking)));
-                    Act::Dialog(DialogReply::Accept {
-                        words: Some(words?),
-                    })
+                    let words = words?;
+                    // A page's prompt is never a password field.
+                    if let Some(name) = crate::secret::reference(&words) {
+                        self.report(
+                            index,
+                            &snapshot,
+                            &answers,
+                            None,
+                            Went {
+                                repeating: repeated,
+                                acted: false,
+                            },
+                            Spent {
+                                read_ms,
+                                step_ms: elapsed_ms(began),
+                                waited_ms: waited.get(),
+                                judged_ms,
+                                settled_ms,
+                            },
+                        );
+                        return Ok(Ending::Uncertain {
+                            because: Indecision::NotASecretField {
+                                reference: name.shown().into(),
+                                field: "the page's prompt".into(),
+                            },
+                        });
+                    }
+                    Act::Dialog(DialogReply::Accept { words: Some(words) })
                 }
             };
 
@@ -1819,6 +2102,39 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 }
             }
 
+            // On the pad of a secret PIN the model says when a key is due,
+            // by tapping any key of it, and code says which: the right key
+            // is pressed, and spoken of only as the next one of the secret.
+            let act = match (act, &self.secret_keys) {
+                (Act::Tap(row), Some(Ok(name))) if keypad_here => {
+                    let on_pad = snapshot
+                        .resolve(row)
+                        .is_ok_and(|pressed| is_digit_key(&pressed.label));
+                    let target = self.keys.get(entered).filter(|_| on_pad).and_then(|next| {
+                        snapshot
+                            .refs()
+                            .find(|(handle, element)| {
+                                element.label.trim() == next.as_str()
+                                    && snapshot.tap_point(*handle).is_ok()
+                            })
+                            .map(|(handle, _)| handle)
+                    });
+                    match target {
+                        Some(key) => {
+                            self.secret_shown = Some(format!(
+                                "Pressed key {} of {} of {}",
+                                entered + 1,
+                                self.keys.len(),
+                                name.shown()
+                            ));
+                            Act::Tap(key)
+                        }
+                        None => Act::Tap(row),
+                    }
+                }
+                (act, _) => act,
+            };
+
             // Reached before anything is remembered: a covered row sends the
             // step to a second opinion, which is shown the history as it stood
             // and may answer with a different act. What the run remembers
@@ -1836,7 +2152,14 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 ),
                 ineffective == 0,
             )?;
-            let did = recount(&act, &snapshot);
+            let did = self
+                .secret_shown
+                .clone()
+                .unwrap_or_else(|| recount(&act, &snapshot));
+            if matches!(&act, Act::TypeText { text, .. } if crate::secret::reference(text).is_some())
+            {
+                self.secret_shown = Some(did.clone());
+            }
             repeating = if last_did.as_deref() == Some(did.as_str()) {
                 repeating.saturating_add(1)
             } else {
@@ -1939,7 +2262,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         );
                         continue;
                     }
-                    self.device.perform(&command).map_err(RunError::Device)?;
+                    let typed = self.perform_typing(&command)?;
                     // A command the device refused was never made: choosing
                     // it again is not a repeat, and it is not an action taken.
                     // Measured on GitHub: Unstar was refused once, and the
@@ -1990,6 +2313,16 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // over its target leaves the page as it was, exactly as a
                     // tap that worked on nothing does.
                     self.outcome = self.device.outcome();
+                    if let Some((name, value)) = &typed {
+                        // A field that is not a password field reads back what
+                        // it holds, and the device repeats it.
+                        self.outcome = self
+                            .outcome
+                            .take()
+                            .map(|said| crate::secret::redact(&said, value, name).into());
+                        self.verify_typed(&snapshot, &act, name, value)?;
+                    }
+                    drop(typed);
                     if let Some(outcome) = &self.outcome {
                         previous = Some(format!(
                             "{} — {outcome}",
@@ -2240,7 +2573,7 @@ fn describe(
 ///
 /// Named by the key's label, the way the pad shows it, and only where they can
 /// be pressed: a screen without the keys has nothing to press them on.
-fn sequence_on(keys: &[Box<str>], entered: usize, catalog: &Catalog) -> Option<serde_json::Value> {
+fn sequence_on(keys: &[String], entered: usize, catalog: &Catalog) -> Option<serde_json::Value> {
     let next = keys.get(entered)?;
     let on_screen = |key: &str| catalog.rows().any(|(_, text)| text.trim() == key);
     keys.iter().all(|key| on_screen(key)).then(|| {
@@ -2347,6 +2680,48 @@ fn past_the_fold(snapshot: &Snapshot, row: ElementRef) -> Option<Direction> {
     }
 }
 
+/// A secret just typed, with its value, for what is said about it after.
+type TypedSecret = Option<(Name, SecretValue)>;
+
+/// Whether a row is one key of a digit pad.
+fn is_digit_key(label: &str) -> bool {
+    let mut chars = label.trim().chars();
+    chars.next().is_some_and(|c| c.is_ascii_digit()) && chars.next().is_none()
+}
+
+/// How many characters a field shows, when it shows them only as dots.
+fn dots(text: &str) -> Option<usize> {
+    let text = text.trim();
+    (!text.is_empty()
+        && text
+            .chars()
+            .all(|c| matches!(c, '\u{2022}' | '\u{25cf}' | '\u{2219}' | '\u{00b7}' | '*')))
+    .then(|| text.chars().count())
+}
+
+/// The same command with other words in it.
+fn with_text(command: &Command, text: Box<str>) -> Command {
+    match command {
+        Command::TypeText { at, .. } => Command::TypeText { at: *at, text },
+        Command::Fill { at, node, .. } => Command::Fill {
+            at: *at,
+            node: node.clone(),
+            text,
+        },
+        Command::Dialog(DialogReply::Accept { .. }) => {
+            Command::Dialog(DialogReply::Accept { words: Some(text) })
+        }
+        other => other.clone(),
+    }
+}
+
+/// Zero the words of a command that carried a secret's value.
+fn wipe(command: Command) {
+    if let Command::TypeText { text, .. } | Command::Fill { text, .. } = command {
+        String::from(text).zeroize();
+    }
+}
+
 fn recount(act: &Act, snapshot: &Snapshot) -> String {
     let named = |handle| {
         snapshot
@@ -2360,6 +2735,10 @@ fn recount(act: &Act, snapshot: &Snapshot) -> String {
         Act::Peek(handle) => format!("Peeked at {}", named(*handle)),
         Act::SwipeElement { target, direction } => {
             format!("Swiped {} {direction:?}", named(*target))
+        }
+        // A secret is spoken of by its name alone.
+        Act::TypeText { into, text } if let Some(name) = crate::secret::reference(text) => {
+            format!("Typed {} into {}", name.shown(), named(*into))
         }
         // A password's words are not repeated even here: this account goes to
         // the model with the next step.

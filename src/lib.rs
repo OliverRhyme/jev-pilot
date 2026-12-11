@@ -47,6 +47,7 @@ pub mod mcp;
 pub mod peer;
 pub mod pilot;
 pub mod platform;
+pub mod secret;
 pub mod snapshot;
 pub mod step;
 pub mod update;
