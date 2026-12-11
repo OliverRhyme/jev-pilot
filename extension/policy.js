@@ -124,7 +124,8 @@ export function siteAllowed(url, sites) {
 /**
  * What is wrong with a policy file, or `null` when it is in the shape the
  * install writes: an object whose `sites` is a list of origins and whose
- * `owner_tabs` is "group" or "never". Anything else is not guessed at.
+ * `owner_tabs` is "group" or "never", and whose `run_tabs`, when there is
+ * one, is "keep" or "close". Anything else is not guessed at.
  */
 export function policyProblem(policy) {
   if (policy === null || typeof policy !== "object" || Array.isArray(policy)) {
@@ -135,6 +136,9 @@ export function policyProblem(policy) {
   }
   if (policy.owner_tabs !== "group" && policy.owner_tabs !== "never") {
     return "its owner_tabs is neither group nor never";
+  }
+  if (policy.run_tabs !== undefined && policy.run_tabs !== "keep" && policy.run_tabs !== "close") {
+    return "its run_tabs is neither keep nor close";
   }
   return null;
 }

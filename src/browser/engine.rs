@@ -120,6 +120,15 @@ pub trait BrowserEngine {
     fn select_tab(&mut self, tab: &TabKey) -> Result<(), Self::Error>;
 }
 
+/// A wait set in milliseconds by an environment variable, for pages whose
+/// loads never report themselves done (a single-page app's own navigation).
+fn env_ms(name: &str) -> Option<Duration> {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+}
+
 /// How long each kind of wait lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
@@ -145,9 +154,9 @@ impl Default for Timeouts {
             call: Duration::from_secs(10),
             held_input: Duration::from_secs(2),
             navigation_start: Duration::from_millis(100),
-            load: Duration::from_secs(3),
+            load: env_ms("JEV_PILOT_LOAD_MS").unwrap_or(Duration::from_secs(3)),
             quiet_window: Duration::from_millis(100),
-            quiet_cap: Duration::from_secs(3),
+            quiet_cap: env_ms("JEV_PILOT_QUIET_CAP_MS").unwrap_or(Duration::from_secs(3)),
         }
     }
 }
@@ -861,18 +870,17 @@ impl<W: Wire> CdpEngine<W> {
         // Chrome's hit test takes whole pixels, and refuses a fraction.
         let (x, y) = (x.round(), y.round());
 
-        // What has `pointer-events: none` is passed over, as a real click
-        // passes through it: YouTube lays such a ripple layer over every
-        // result.
-        let hit = self.call(
-            "DOM.getNodeForLocation",
-            json!({"x": pixel(x), "y": pixel(y), "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}),
-        );
-        let hit = match hit {
-            Ok(hit) => hit.get("backendNodeId").and_then(Value::as_i64),
-            Err(Stop::Dialog) => return Err(Stop::Dialog),
-            Err(Stop::Failed(_)) => None,
-        };
+        let mut hit = self.node_at(x, y)?;
+        // Some Chromium builds take the point from the top of the page, not
+        // of the viewport, and find nothing at a scrolled page's viewport
+        // point: books.toscrape.com's "next", 2514px down, was refused every
+        // time. Look again with the scroll added.
+        if hit.is_none()
+            && let Some((left, top)) = self.scrolled()?
+            && (left, top) != (0.0, 0.0)
+        {
+            hit = self.node_at(x + left, y + top)?;
+        }
         let Some(hit) = hit else {
             return Ok(Err("nothing is drawn where it is".into()));
         };
@@ -892,6 +900,33 @@ impl<W: Wire> CdpEngine<W> {
             }
         }
         Ok(Ok((x, y)))
+    }
+
+    /// The node drawn at a point, by Chrome's hit test; `None` when it finds
+    /// none there.
+    fn node_at(&mut self, x: f64, y: f64) -> Result<Option<i64>, Stop> {
+        // What has `pointer-events: none` is passed over, as a real click
+        // passes through it: YouTube lays such a ripple layer over every
+        // result.
+        let hit = self.call(
+            "DOM.getNodeForLocation",
+            json!({"x": pixel(x), "y": pixel(y), "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}),
+        );
+        match hit {
+            Ok(hit) => Ok(hit.get("backendNodeId").and_then(Value::as_i64)),
+            Err(Stop::Dialog) => Err(Stop::Dialog),
+            Err(Stop::Failed(_)) => Ok(None),
+        }
+    }
+
+    /// How far the page is scrolled, in CSS pixels; `None` when Chrome does
+    /// not say.
+    fn scrolled(&mut self) -> Result<Option<(f64, f64)>, Stop> {
+        let metrics = gone(self.call("Page.getLayoutMetrics", json!({})))?;
+        Ok(metrics.and_then(|m| {
+            let at = m.get("cssVisualViewport")?;
+            Some((at.get("pageX")?.as_f64()?, at.get("pageY")?.as_f64()?))
+        }))
     }
 
     /// Whether exactly one node at the point, the hit or one of its

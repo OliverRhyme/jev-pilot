@@ -381,3 +381,42 @@ under `notes/acceptance/`:
    checks.
 
 Not yet run.
+
+## 2026-12-10 — Browser, The Wiki Game (fresh Chromium, Linux)
+
+The Wiki Game (thewikigame.com) asks a run to reach a target article by
+clicking links only. Five things it showed:
+
+1. **The score bar outranked every link.** The bar's text names the target,
+   so on every article it looked like the best row, and Jev tapped it for 10
+   of 13 steps. `--skip-row "The Wiki Game"` drops it from the rows; its words
+   stay on the screen, so the target can still be read.
+2. **A cut label read as loading.** A row cut to length ends in `…`, which
+   the pilot takes for an app still at work, so with the bar's words among
+   the notices the run waited for 35 steps. Skipped rows lose the ellipsis.
+3. **One question per screen did not pick links.** The step questions ask
+   what to do, then which row; on a page of 150 to 250 links nothing scored
+   above about 0.3, so the run scrolled, waited and went back. Asking Jev one
+   direct question per page (which link most likely leads to the target)
+   from outside, with `JEV_PILOT_DESK_ONLY` so the run sends each step to the
+   desk, solved rounds in 5 to 11 clicks.
+4. **Links below the fold were never offered.** Rows come from one viewport
+   either side; `JEV_PILOT_BAND=4` offers the article's links.
+5. **The game's own navigation never finished loading.** Each click waited
+   out the 3s load cap. With `JEV_PILOT_LOAD_MS=800` and
+   `JEV_PILOT_QUIET_CAP_MS=800` a click took about 2s instead of 5s.
+
+Headless at its default size, example.com's "Learn more" was covered by a
+paragraph and the tap was refused; a visible window had no such trouble.
+
+## 2026-12-11 — Browser, a click refused on a scrolled page (Chromium 1255, Linux)
+
+On books.toscrape.com every tap on "next", 2514px down the page, was refused
+with "nothing is drawn where it is", on screen or not, in 0.2.1 too.
+`DOM.getNodeForLocation` found nothing at the viewport point (824, 809) and
+found the link at (824, 3323): this Chromium takes the point from the top of
+the page. Clicks near the top of a page had worked because there the two
+agree. The hit test now looks again with the scroll added when it finds
+nothing; the click itself still goes to the viewport point. With it, a
+desk-driven scrape of the Mystery category took all 32 titles across both
+pages, Jev choosing the category and each next page.

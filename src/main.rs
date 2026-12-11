@@ -415,6 +415,40 @@ fn pursue(named: Option<&str>, plan: Plan) -> Result<(), Box<dyn core::error::Er
 ///
 /// `urls` are the addresses `navigate` may go to, for a browser; `after` says
 /// what only this kind of device can say once the run is over.
+/// Jev, or nobody: a desk-only run sends every step to the desk.
+enum AnyJudge<J> {
+    Real(J),
+    DeskOnly,
+}
+
+impl<J: jev_pilot::pilot::Judge> jev_pilot::pilot::Judge for AnyJudge<J> {
+    type Error = J::Error;
+
+    fn evaluate(
+        &self,
+        state: serde_json::Value,
+        questions: &jev_pilot::step::StepQuestions<'_>,
+    ) -> Result<jev_pilot::step::StepAnswers, Self::Error> {
+        match self {
+            Self::Real(judge) => judge.evaluate(state, questions),
+            Self::DeskOnly => Ok(desk_only_answers()),
+        }
+    }
+}
+
+/// An answer sure of nothing, so the step goes to the desk.
+fn desk_only_answers() -> jev_pilot::step::StepAnswers {
+    #[allow(clippy::expect_used)]
+    serde_json::from_value(serde_json::json!({
+        "operation": {"type": "choice", "choice": "wait", "confidence": 0.0,
+            "probabilities": {"wait": 0.0}},
+        "goal_met": {"type": "score", "score": 1.0, "confidence": 1.0,
+            "probabilities": {"0": 0.0, "1": 1.0, "2": 0.0}},
+        "is_error_screen": {"type": "noul", "noul": 0.0}
+    }))
+    .expect("a fixed answer that parses")
+}
+
 fn drive<D>(
     device: D,
     platform: &dyn Platform,
@@ -461,10 +495,17 @@ where
 
     // Every request kept as sent, when asked for, so a step that went wrong
     // can be replayed against the model with its wording changed.
-    let judge = jev_pilot::pilot::Recorded::optionally(
+    let recorded = jev_pilot::pilot::Recorded::optionally(
         SystemOne::new(key),
         std::env::var_os("JEV_PILOT_REQUESTS").map(PathBuf::from),
     );
+    // Desk-only: every step goes straight to the desk, and Jev is not asked
+    // about the screen at all. For a caller that asks its own questions.
+    let judge = if std::env::var_os("JEV_PILOT_DESK_ONLY").is_some() {
+        AnyJudge::DeskOnly
+    } else {
+        AnyJudge::Real(recorded)
+    };
     let choosing = Rc::clone(&desk);
     let writing = Rc::clone(&desk);
 
@@ -941,9 +982,20 @@ mod web {
             }
         };
         Ok(Session {
-            device: BrowserDevice::new(engine),
+            device: BrowserDevice::with_platform(engine, platform_for(target)),
             fresh,
         })
+    }
+
+    /// The Browser platform a target asks for.
+    fn platform_for(target: &BrowserTarget) -> Browser {
+        // How many viewports beyond the screen rows are offered from.
+        let band = std::env::var("JEV_PILOT_BAND")
+            .ok()
+            .and_then(|b| b.parse::<f64>().ok())
+            .filter(|b| *b >= 0.0)
+            .unwrap_or(jev_pilot::platform::browser::BAND_VIEWPORTS);
+        Browser::with_band(band).skipping(&target.skip)
     }
 
     /// `devices --browser …`: the browser's tabs, with their ids.
@@ -970,7 +1022,7 @@ mod web {
         println!("read by : DevTools Protocol");
         println!("took    : {}ms", started.elapsed().as_millis());
         println!("tab     : {}", screen.url().unwrap_or("unknown"));
-        print_screen(&screen, &Browser::default());
+        print_screen(&screen, &platform_for(target));
         Ok(())
     }
 
@@ -995,7 +1047,7 @@ mod web {
         }
         drive(
             session,
-            &Browser::default(),
+            &platform_for(target),
             key,
             plan,
             &target.urls,
@@ -1278,6 +1330,9 @@ mod bridge {
             }
             ExtensionCommand::OwnerTabs(rule) => {
                 edit_policy(|policy| install::with_owner_tabs(policy, rule))
+            }
+            ExtensionCommand::RunTabs(rule) => {
+                edit_policy(|policy| install::with_run_tabs(policy, rule))
             }
         }
     }

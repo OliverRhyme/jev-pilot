@@ -520,7 +520,10 @@ The pause switch refuses every new tab, attach and command until you turn it
 off, and a run that meets it stops with "jev-pilot is paused in Chrome: resume
 it from the extension's toolbar button". It is a convenience, not a security
 control. A run never closes one of your tabs, and when it ends, however it
-ends, the extension lets go of every tab it held.
+ends, the extension lets go of every tab it held. The tabs the run opened
+itself stay open in the "jev-pilot" group, unless you have said
+`jev-pilot extension policy run-tabs close`: then they are closed as it ends,
+so that runs one after another do not pile tabs up.
 
 #### Installing it
 
@@ -761,7 +764,9 @@ run with `--url` offers it whenever a supplied address is not the current one.
   one.
 - **Tabs.** Tabs the run opens, and tabs those open, belong to the run, and
   `switch_tab` can move to them. Other tabs are never described. In extension
-  and attach mode no tab the run did not open is closed.
+  and attach mode no tab the run did not open is closed; in extension mode the
+  tabs it opened are closed when it ends if the policy's `run_tabs` is
+  `close`.
 
 ### Privacy
 

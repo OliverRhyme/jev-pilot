@@ -91,15 +91,22 @@ export function createBridge({ chrome, post, loadPolicy, scripts, userAgent, set
 
   const groups = async () => new Set((await chrome.tabGroups.query({ title: GROUP })).map((g) => g.id));
 
-  /** Let go of every tab the run holds. The extension never closes a tab. */
+  /**
+   * Let go of every tab the run holds. A tab the run opened is closed too
+   * when the policy says `run_tabs: "close"`; the owner's own tabs never are.
+   */
   const releaseAll = async () => {
     const tabs = [...held];
+    const opened = [...owned];
     held.clear();
     owned.clear();
     running = false;
     run = { goal: "", sites: [] };
     for (const tabId of tabs) {
       await chrome.debugger.detach({ tabId }).catch(() => {});
+    }
+    if (opened.length > 0 && (await policyNow())?.run_tabs === "close") {
+      await chrome.tabs.remove(opened).catch(() => {});
     }
   };
 

@@ -102,6 +102,19 @@ pub enum ExtensionCommand {
     },
     /// Say which of the owner's own tabs `--tab` may take.
     OwnerTabs(OwnerTabs),
+    /// Say whether the tabs a run opened are closed when it ends.
+    RunTabs(RunTabs),
+}
+
+/// What happens, in extension mode, to the tabs a run opened when it ends.
+/// The owner's own tabs are never closed either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunTabs {
+    /// Left open in the "jev-pilot" tab group, as before.
+    Keep,
+    /// Closed, so that runs one after another do not pile tabs up.
+    Close,
 }
 
 /// Which of the owner's tabs, not opened by a run, a run may take with
@@ -175,6 +188,11 @@ pub struct BrowserTarget {
     pub open: Option<Box<str>>,
     /// The addresses `navigate` may go to; the `--open` one first.
     pub urls: Vec<Box<str>>,
+    /// Rows whose words contain any of these are never offered.
+    ///
+    /// For page furniture that outranks the content: a game's score bar
+    /// that names the target looks like the best row on every page.
+    pub skip: Vec<Box<str>>,
 }
 
 /// A command line that could not be understood.
@@ -461,6 +479,19 @@ fn extension(mut args: impl Iterator<Item = String>) -> Result<Invocation, CliEr
                     }
                 })
             }
+            "run-tabs" => {
+                let got = value(&mut args, "run-tabs")?;
+                ExtensionCommand::RunTabs(match got.as_str() {
+                    "keep" => RunTabs::Keep,
+                    "close" => RunTabs::Close,
+                    _ => {
+                        return Err(CliError::BadValue {
+                            flag: "run-tabs",
+                            got,
+                        });
+                    }
+                })
+            }
             other => return Err(CliError::NotACommand(other.to_owned())),
         },
         other => return Err(CliError::NotACommand(other.to_owned())),
@@ -563,6 +594,7 @@ struct BrowserFlags {
     tab: Option<String>,
     open: Option<String>,
     urls: Vec<String>,
+    skip: Vec<String>,
 }
 
 impl BrowserFlags {
@@ -619,6 +651,7 @@ impl BrowserFlags {
             "--tab" => self.tab = Some(value(args, "--tab")?),
             "--open" => self.open = Some(value(args, "--open")?),
             "--url" => self.urls.push(value(args, "--url")?),
+            "--skip-row" => self.skip.push(value(args, "--skip-row")?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -637,6 +670,11 @@ impl BrowserFlags {
                 (self.tab.is_some(), "--tab", "extension|attach|fresh"),
                 (self.open.is_some(), "--open", "extension|attach|fresh"),
                 (!self.urls.is_empty(), "--url", "extension|attach|fresh"),
+                (
+                    !self.skip.is_empty(),
+                    "--skip-row",
+                    "extension|attach|fresh",
+                ),
             ];
             return match stray.into_iter().find(|(set, ..)| *set) {
                 Some((_, flag, mode)) => Err(CliError::NeedsMode { flag, mode }),
@@ -676,6 +714,7 @@ impl BrowserFlags {
             tab: self.tab.map(Into::into),
             open: self.open.map(Into::into),
             urls,
+            skip: self.skip.into_iter().map(Into::into).collect(),
         }))
     }
 
@@ -825,6 +864,9 @@ USAGE
   jev-pilot extension policy owner-tabs group|never
                                       whether --tab may take your own tabs in the
                                       'jev-pilot' tab group
+  jev-pilot extension policy run-tabs keep|close
+                                      whether the tabs a run opened are closed
+                                      when it ends (your own tabs never are)
   jev-pilot mcp                       serve MCP over stdio, for an agent to drive runs
   jev-pilot update                    update to the latest release
   jev-pilot --version                 say which version this is
@@ -876,12 +918,20 @@ BROWSER (runs, observe and devices; needs a build with the `browser` feature)
       --open <url>        open a new tab at this address and drive it
       --url <url>         another address the run may navigate to; repeatable.
                           The --open address is always one of them
+      --skip-row <text>   never offer a row whose words contain this text, such
+                          as a page's score bar; repeatable
 
 ENVIRONMENT
   TYPESAFE_API_KEY        the key Jev is called with
   TYPESAFE_API_KEY_FILE   a file holding it instead
   JEV_PILOT_REQUESTS      a directory to keep every request in, as sent,
                           for replaying a step with its wording changed
+  JEV_PILOT_DESK_ONLY     set: Jev is not asked about the screen; every step
+                          goes to the desk, for a caller that decides itself
+  JEV_PILOT_BAND          browser: how many viewports beyond the screen rows
+                          are offered from (default 1)
+  JEV_PILOT_LOAD_MS       browser: the longest a load is waited for (3000)
+  JEV_PILOT_QUIET_CAP_MS  browser: the longest the quiet-page wait (3000)
 
 The helper is strongly recommended: without it each screen read takes about
 2.5s instead of about 60ms. `jev-pilot helper` says what a device needs.

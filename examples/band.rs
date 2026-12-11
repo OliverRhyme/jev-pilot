@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
         let browser = Browser::with_band(band);
         let rows = browser.parse_hierarchy(&raw)?.rows();
         eprintln!("band {band}: {rows} rows offered");
-        let request = first_request(browser, &raw, &goal)?;
+        let request = first_request(&browser, &raw, &goal)?;
         if send {
             println!("{}", sent(band, rows, &request)?);
         } else {
@@ -103,7 +103,7 @@ fn sent(
 /// The request a run's first step would send on this page.
 #[cfg(feature = "browser")]
 fn first_request(
-    browser: jev_pilot::platform::browser::Browser,
+    browser: &jev_pilot::platform::browser::Browser,
     raw: &str,
     goal: &str,
 ) -> Result<serde_json::Value, Box<dyn core::error::Error>> {
@@ -161,7 +161,14 @@ fn first_request(
     }
 
     let kept = Rc::new(RefCell::new(None));
-    let mut pilot = Pilot::new(Page { browser, raw }, Keep(Rc::clone(&kept)), &browser);
+    let mut pilot = Pilot::new(
+        Page {
+            browser: browser.clone(),
+            raw,
+        },
+        Keep(Rc::clone(&kept)),
+        browser,
+    );
     // The run ends at its first judgement, by design; what matters is the
     // request that judgement was asked.
     let _ = pilot.pursue(goal);
