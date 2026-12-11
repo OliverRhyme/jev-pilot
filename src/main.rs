@@ -1573,9 +1573,11 @@ mod secrets {
         let mut raw = zeroize::Zeroizing::new(String::new());
         if stdin.is_terminal() {
             eprint!("value (not shown): ");
-            let quiet = EchoOff::new()?;
-            let read = stdin.read_line(&mut raw);
-            drop(quiet);
+            let read = {
+                // Echo comes back when this goes out of scope.
+                let _quiet = EchoOff::new()?;
+                stdin.read_line(&mut raw)
+            };
             eprintln!();
             read?;
         } else {
