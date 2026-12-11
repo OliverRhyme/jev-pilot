@@ -68,9 +68,11 @@ const MOST_LOOK_ALIKES: usize = 3;
 
 /// A web browser, driven through the Chrome DevTools Protocol or whatever
 /// else produces a [`PageRead`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Browser {
     band: f64,
+    /// Rows whose words contain any of these, lowercased, are never offered.
+    skip: Vec<String>,
 }
 
 impl Default for Browser {
@@ -111,7 +113,25 @@ impl Browser {
     /// below the screen. Zero offers only what is on screen.
     #[must_use]
     pub const fn with_band(band: f64) -> Self {
-        Self { band }
+        Self {
+            band,
+            skip: Vec::new(),
+        }
+    }
+
+    /// The same browser, never offering a row whose words contain any of
+    /// `texts`, compared without case.
+    ///
+    /// For furniture that outranks a page's content: a game's score bar names
+    /// the goal's target, so on every page it looks like the best row there is.
+    #[must_use]
+    pub fn skipping(mut self, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        self.skip = texts
+            .into_iter()
+            .map(|t| lower(t.as_ref()))
+            .filter(|t| !t.is_empty())
+            .collect();
+        self
     }
 
     /// Build the snapshot a page read describes.
@@ -122,12 +142,33 @@ impl Browser {
     #[must_use]
     pub fn snapshot_from(&self, read: &PageRead) -> Snapshot {
         let page = Page::new(read, self.band);
-        let candidates = page.candidates();
+        let mut candidates = page.candidates();
+        // A skipped row is still read, as words on the page: what it says
+        // (a game's target, say) can matter even though tapping it does not.
+        let mut skipped: Vec<Box<str>> = Vec::new();
+        if !self.skip.is_empty() {
+            candidates.retain(|c| {
+                let words = lower(&c.label);
+                let skip = self.skip.iter().any(|s| words.contains(s.as_str()));
+                if skip {
+                    // A label cut to length ends in an ellipsis, which the
+                    // pilot reads as the page still at work; these words are
+                    // not that.
+                    let words = c.label.trim_end().trim_end_matches(['…', '.']);
+                    skipped.push(words.into());
+                }
+                !skip
+            });
+        }
         let (offered, refused) = page.split(candidates);
         let (kept, left_out) = Page::truncate(offered);
         let kept = page.with_context(kept);
 
-        let notices = page.notices(&kept, &refused, left_out);
+        let mut notices = page.notices(&kept, &refused, left_out);
+        if !skipped.is_empty() {
+            skipped.append(&mut notices);
+            notices = skipped;
+        }
         let unavailable = refused.iter().map(|c| c.label.as_str().into()).collect();
         let mut elements = Vec::with_capacity(kept.len());
         let mut keys = Vec::with_capacity(kept.len());

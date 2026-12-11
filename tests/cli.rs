@@ -361,6 +361,7 @@ fn attach_mode_takes_its_channel_endpoint_and_wait() {
             "Star the repository"
         ])),
         Some(BrowserTarget {
+            skip: Vec::new(),
             mode: BrowserMode::Attach {
                 channel: "stable".into(),
                 endpoint: None,
@@ -385,6 +386,7 @@ fn attach_mode_takes_its_channel_endpoint_and_wait() {
             "Star the repository",
         ])),
         Some(BrowserTarget {
+            skip: Vec::new(),
             mode: BrowserMode::Attach {
                 channel: "canary".into(),
                 endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
@@ -415,6 +417,7 @@ fn fresh_mode_takes_its_binary_headless_and_addresses() {
             "Sign up for an account",
         ])),
         Some(BrowserTarget {
+            skip: Vec::new(),
             mode: BrowserMode::Fresh {
                 chrome: Some("/opt/cft/chrome".into()),
                 headless: true,
@@ -432,6 +435,7 @@ fn fresh_mode_takes_its_binary_headless_and_addresses() {
 #[test]
 fn observe_and_devices_take_the_browser_flags_too() {
     let fresh = Some(BrowserTarget {
+        skip: Vec::new(),
         mode: BrowserMode::Fresh {
             chrome: None,
             headless: true,
@@ -850,5 +854,32 @@ fn ctrl_c_on_the_owners_chrome_says_it_let_go() {
     assert_eq!(
         jev_pilot::cli::LET_GO,
         "interrupted: let go of Chrome, and closed nothing"
+    );
+}
+
+/// `--skip-row` is a browser flag: kept in order, and refused without one.
+#[test]
+fn skip_row_is_a_browser_flag() {
+    let target = browser_of(parsed(&[
+        "--browser",
+        "fresh",
+        "--skip-row",
+        "The Wiki Game",
+        "--skip-row",
+        "Log in",
+        "Reach the target",
+    ]))
+    .expect("a browser target");
+    assert_eq!(
+        target.skip,
+        vec!["The Wiki Game".into(), "Log in".into()] as Vec<Box<str>>
+    );
+    assert!(
+        jev_pilot::cli::parse([
+            "--skip-row".to_owned(),
+            "x".to_owned(),
+            "Do the thing".to_owned()
+        ])
+        .is_err()
     );
 }

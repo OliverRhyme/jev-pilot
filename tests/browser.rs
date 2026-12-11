@@ -916,3 +916,34 @@ fn a_row_is_never_named_at_length() {
         detail.chars().count()
     );
 }
+
+#[test]
+fn a_skipped_row_is_not_offered_but_its_words_are_still_read() {
+    let bar = node(
+        "link",
+        "The Wiki Game Hawaii ( 90 s ) PlayerOne ( 2 )…",
+        10.0,
+    );
+    let article = node("link", "Pearl Harbor", 100.0);
+    let snapshot = Browser::default()
+        .skipping(["the wiki game"])
+        .snapshot_from(&read(vec![bar, article]));
+    assert_eq!(labels(&snapshot), ["Pearl Harbor"]);
+    // The target's name stays readable, and without the cut-off ellipsis the
+    // pilot would read as the page still loading.
+    assert_eq!(
+        notices(&snapshot).first().map(String::as_str),
+        Some("The Wiki Game Hawaii ( 90 s ) PlayerOne ( 2 )")
+    );
+}
+
+#[test]
+fn skipping_nothing_changes_nothing() {
+    let page = read(vec![node("link", "One", 100.0), node("link", "Two", 200.0)]);
+    let plain = Browser::default().snapshot_from(&page);
+    let skipping = Browser::default()
+        .skipping(Vec::<String>::new())
+        .snapshot_from(&page);
+    assert_eq!(labels(&plain), labels(&skipping));
+    assert_eq!(notices(&plain), notices(&skipping));
+}

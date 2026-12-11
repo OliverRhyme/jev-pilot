@@ -120,6 +120,15 @@ pub trait BrowserEngine {
     fn select_tab(&mut self, tab: &TabKey) -> Result<(), Self::Error>;
 }
 
+/// A wait set in milliseconds by an environment variable, for pages whose
+/// loads never report themselves done (a single-page app's own navigation).
+fn env_ms(name: &str) -> Option<Duration> {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(Duration::from_millis)
+}
+
 /// How long each kind of wait lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
@@ -145,9 +154,9 @@ impl Default for Timeouts {
             call: Duration::from_secs(10),
             held_input: Duration::from_secs(2),
             navigation_start: Duration::from_millis(100),
-            load: Duration::from_secs(3),
+            load: env_ms("JEV_PILOT_LOAD_MS").unwrap_or(Duration::from_secs(3)),
             quiet_window: Duration::from_millis(100),
-            quiet_cap: Duration::from_secs(3),
+            quiet_cap: env_ms("JEV_PILOT_QUIET_CAP_MS").unwrap_or(Duration::from_secs(3)),
         }
     }
 }

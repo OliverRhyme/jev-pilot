@@ -175,6 +175,11 @@ pub struct BrowserTarget {
     pub open: Option<Box<str>>,
     /// The addresses `navigate` may go to; the `--open` one first.
     pub urls: Vec<Box<str>>,
+    /// Rows whose words contain any of these are never offered.
+    ///
+    /// For page furniture that outranks the content: a game's score bar
+    /// that names the target looks like the best row on every page.
+    pub skip: Vec<Box<str>>,
 }
 
 /// A command line that could not be understood.
@@ -563,6 +568,7 @@ struct BrowserFlags {
     tab: Option<String>,
     open: Option<String>,
     urls: Vec<String>,
+    skip: Vec<String>,
 }
 
 impl BrowserFlags {
@@ -619,6 +625,7 @@ impl BrowserFlags {
             "--tab" => self.tab = Some(value(args, "--tab")?),
             "--open" => self.open = Some(value(args, "--open")?),
             "--url" => self.urls.push(value(args, "--url")?),
+            "--skip-row" => self.skip.push(value(args, "--skip-row")?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -637,6 +644,11 @@ impl BrowserFlags {
                 (self.tab.is_some(), "--tab", "extension|attach|fresh"),
                 (self.open.is_some(), "--open", "extension|attach|fresh"),
                 (!self.urls.is_empty(), "--url", "extension|attach|fresh"),
+                (
+                    !self.skip.is_empty(),
+                    "--skip-row",
+                    "extension|attach|fresh",
+                ),
             ];
             return match stray.into_iter().find(|(set, ..)| *set) {
                 Some((_, flag, mode)) => Err(CliError::NeedsMode { flag, mode }),
@@ -676,6 +688,7 @@ impl BrowserFlags {
             tab: self.tab.map(Into::into),
             open: self.open.map(Into::into),
             urls,
+            skip: self.skip.into_iter().map(Into::into).collect(),
         }))
     }
 
@@ -876,12 +889,20 @@ BROWSER (runs, observe and devices; needs a build with the `browser` feature)
       --open <url>        open a new tab at this address and drive it
       --url <url>         another address the run may navigate to; repeatable.
                           The --open address is always one of them
+      --skip-row <text>   never offer a row whose words contain this text, such
+                          as a page's score bar; repeatable
 
 ENVIRONMENT
   TYPESAFE_API_KEY        the key Jev is called with
   TYPESAFE_API_KEY_FILE   a file holding it instead
   JEV_PILOT_REQUESTS      a directory to keep every request in, as sent,
                           for replaying a step with its wording changed
+  JEV_PILOT_DESK_ONLY     set: Jev is not asked about the screen; every step
+                          goes to the desk, for a caller that decides itself
+  JEV_PILOT_BAND          browser: how many viewports beyond the screen rows
+                          are offered from (default 1)
+  JEV_PILOT_LOAD_MS       browser: the longest a load is waited for (3000)
+  JEV_PILOT_QUIET_CAP_MS  browser: the longest the quiet-page wait (3000)
 
 The helper is strongly recommended: without it each screen read takes about
 2.5s instead of about 60ms. `jev-pilot helper` says what a device needs.
