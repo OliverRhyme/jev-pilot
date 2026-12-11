@@ -858,6 +858,82 @@ fn read_frame(
     }
 }
 
+/// Whether a page's field is one a secret may be typed into, and whose value
+/// is therefore never read: a password field, or a field for a one-time code.
+///
+/// A one-time-code field is one whose `autocomplete` says
+/// `one-time-code`, or a text, telephone or number input whose name, id,
+/// label, placeholder or `autocomplete` names a code in so many words — OTP,
+/// TOTP, 2FA, MFA, PIN, passcode, or a one-time, verification, security,
+/// authentication or SMS code. Never a text area, a drop-down, or any other
+/// kind of input.
+pub fn secret_field<'a>(tag: &str, attribute: impl Fn(&str) -> Option<&'a str>) -> bool {
+    if !tag.eq_ignore_ascii_case("INPUT") {
+        return false;
+    }
+    let kind = attribute("type")
+        .unwrap_or("text")
+        .trim()
+        .to_ascii_lowercase();
+    if kind == "password" {
+        return true;
+    }
+    if !matches!(kind.as_str(), "" | "text" | "tel" | "number") {
+        return false;
+    }
+    if attribute("autocomplete").is_some_and(|tokens| {
+        tokens
+            .split_ascii_whitespace()
+            .any(|token| token.eq_ignore_ascii_case("one-time-code"))
+    }) {
+        return true;
+    }
+    ["name", "id", "aria-label", "placeholder", "autocomplete"]
+        .into_iter()
+        .filter_map(attribute)
+        .any(names_a_code)
+}
+
+/// Whether words name a one-time code, split at anything not a letter or a
+/// digit and at a lower-case letter followed by a capital (`totpCode`).
+fn names_a_code(text: &str) -> bool {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut after_lower = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            if c.is_ascii_uppercase() && after_lower {
+                words.push(core::mem::take(&mut word));
+            }
+            after_lower = c.is_ascii_lowercase();
+            word.push(c.to_ascii_lowercase());
+        } else {
+            if !word.is_empty() {
+                words.push(core::mem::take(&mut word));
+            }
+            after_lower = false;
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "otp" | "totp" | "2fa" | "mfa" | "pin" | "passcode" | "onetimecode" | "otpcode"
+        )
+    }) || words.windows(2).any(|pair| {
+        matches!(
+            (pair[0].as_str(), pair[1].as_str()),
+            ("one", "time")
+                | (
+                    "verification" | "security" | "auth" | "authentication" | "sms",
+                    "code"
+                )
+        )
+    })
+}
+
 fn enclosing_dialog(ancestors: &[Ancestor]) -> Option<Vec<(i64, usize)>> {
     ancestors.iter().rev().find_map(|a| a.dialog.clone())
 }
@@ -912,10 +988,7 @@ fn consider(
     }
 
     let native_select = layout.node_name(dom).eq_ignore_ascii_case("SELECT");
-    let protected = layout.node_name(dom).eq_ignore_ascii_case("INPUT")
-        && layout
-            .attribute(dom, "type")
-            .is_some_and(|t| t.eq_ignore_ascii_case("password"));
+    let protected = secret_field(layout.node_name(dom), |name| layout.attribute(dom, name));
     let value = Some(text(node.value.as_ref())).filter(|v| !v.is_empty() && !protected);
     let description = Some(text(node.description.as_ref())).filter(|d| !d.is_empty());
 
