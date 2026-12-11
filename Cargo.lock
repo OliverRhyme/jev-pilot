@@ -645,6 +645,7 @@ dependencies = [
  "tungstenite",
  "ureq",
  "widestring",
+ "zeroize",
 ]
 
 [[package]]

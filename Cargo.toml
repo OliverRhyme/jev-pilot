@@ -17,6 +17,8 @@ publish = false
 # The operating system's entropy source on every platform: /dev/urandom does not
 # exist on Windows.
 getrandom = "0.4"
+# A secret's value is zeroed when it is dropped.
+zeroize = "1.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 roxmltree = { version = "0.20", optional = true }
@@ -36,7 +38,7 @@ sha2 = { version = "0.11.1", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31.3", optional = true, default-features = false, features = ["socket", "poll", "user"] }
-rustix = { version = "1.1.6", optional = true, default-features = false, features = ["std", "process"] }
+rustix = { version = "1.1.6", optional = true, default-features = false, features = ["std", "process", "termios"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7.0", optional = true }
@@ -55,7 +57,7 @@ tokio = { version = "1", default-features = false, features = ["rt", "macros", "
 jev-pilot-os = { path = "jev-pilot-os" }
 
 [features]
-default = ["android", "ios", "http"]
+default = ["android", "ios", "http", "keychain"]
 # UIAutomator hierarchy parsing and the Android system gestures.
 android = ["dep:roxmltree"]
 # XCUITest hierarchy parsing and the iOS system gestures.
@@ -63,6 +65,10 @@ ios = ["dep:roxmltree"]
 # A blocking HTTP transport. Without it the crate builds the request and you
 # send it with whatever client you already have.
 http = ["dep:ureq"]
+# Secrets in the macOS Keychain, typed by reference (`secret:<name>`) without
+# anyone driving the run seeing them. Builds on other systems, where the
+# store says it is not supported yet.
+keychain = ["dep:security-framework", "dep:core-foundation", "dep:rustix"]
 # An MCP server, so another agent can drive a device and answer its impasses.
 #
 # Off by default, and deliberately. It brings an async runtime with it, and the

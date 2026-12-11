@@ -184,6 +184,7 @@ fn run() -> Result<(), Box<dyn core::error::Error>> {
             ..
         } => web::observe(&browser),
         Invocation::Helper { device, install } => manage_helper(device.as_deref(), install),
+        Invocation::Secret(command) => secrets::command(command),
         Invocation::Run {
             goal,
             device,
@@ -515,6 +516,7 @@ where
         .confirming(accept)
         .following(steps_in_order.iter().map(String::as_str))
         .entering_keys(keys.as_deref().unwrap_or_default())
+        .resolving_secrets(secrets::resolver()?)
         .supplying(&supplied)
         .navigating_to(urls.iter().cloned())
         .limited_to(steps)
@@ -567,7 +569,12 @@ fn transcribe(to: &std::path::Path, step: &jev_pilot::pilot::StepReport<'_>) {
         "waited_ms": step.waited_ms,
         "judged_ms": step.judged_ms,
         "settled_ms": step.settled_ms,
-        "chosen": step.chosen.map(|act| format!("{act:?}")),
+        // A secret PIN's key is a row named by its digit, so such a step is
+        // recorded by what it did instead.
+        "chosen": step
+            .secret
+            .clone()
+            .or_else(|| step.chosen.map(|act| format!("{act:?}"))),
         "operation_confidence": step.operation_confidence.get(),
         "target_confidence": step.target_confidence.map(jev_pilot::judgment::Confidence::get),
         "goal_met": step.goal_met.to_string(),
@@ -609,6 +616,10 @@ fn report(step: &jev_pilot::pilot::StepReport<'_>) {
         .target_confidence
         .map_or_else(|| "-".to_owned(), |c| format!("{:.2}", c.get()));
     match step.chosen {
+        Some(_) if let Some(secret) = &step.secret => println!(
+            "   -> {secret}   op {:.2} / target {target}",
+            step.operation_confidence.get()
+        ),
         Some(act) => println!(
             "   -> {act:?}   op {:.2} / target {target}",
             step.operation_confidence.get()
@@ -1463,5 +1474,160 @@ mod bridge {
         _: &str,
     ) -> Result<super::web::AnyWire, Error> {
         Err(REBUILD.into())
+    }
+}
+
+/// `jev-pilot secret`: secrets and providers, by name. Nothing here prints a
+/// value, takes one as an argument, or puts one in an error.
+mod secrets {
+    use jev_pilot::cli::SecretCommand;
+    use jev_pilot::secret::{self, Keychain, Providers, Resolver, SecretValue, Store as _};
+    use std::path::PathBuf;
+
+    type Outcome = Result<(), Box<dyn core::error::Error>>;
+
+    /// What a run looks secrets up in: the Keychain, then the providers.
+    pub fn resolver() -> Result<Resolver<Keychain>, Box<dyn core::error::Error>> {
+        let providers = match Providers::default_path() {
+            Some(path) => Providers::load(&path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?,
+            None => Providers::default(),
+        };
+        Ok(Resolver::new(Keychain, providers))
+    }
+
+    pub fn command(command: SecretCommand) -> Outcome {
+        match command {
+            SecretCommand::Set { name } => {
+                // Said before anything is typed: on a system with no store,
+                // the value would be asked for and thrown away.
+                let _ = Keychain.names()?;
+                let value = read_value()?;
+                Keychain.set(&name, &value)?;
+                eprintln!("stored secret:{name}");
+            }
+            SecretCommand::Generate {
+                name,
+                shape,
+                replace,
+            } => {
+                // Asked of the names, not by reading the value, which another
+                // build of jev-pilot would be prompted for.
+                if !replace && secret::listed(&Keychain, name.as_str())?.contains(&name) {
+                    return Err(format!(
+                        "secret:{name} is already filed; add --replace to file a new one in \
+                         its place (the old value is then gone)"
+                    )
+                    .into());
+                }
+                let value = secret::generate(shape)?;
+                Keychain.set(&name, &value)?;
+                println!("{name}");
+            }
+            SecretCommand::Remove { name } => {
+                if !Keychain.remove(&name)? {
+                    return Err(format!("no secret named {name}").into());
+                }
+                eprintln!("removed secret:{name}");
+            }
+            SecretCommand::List { prefix } => {
+                for name in secret::listed(&Keychain, &prefix)? {
+                    println!("{name}");
+                }
+            }
+            SecretCommand::ProviderSet { name, command } => {
+                let path = providers_path()?;
+                let mut providers = Providers::load(&path)?;
+                providers.set(&name, command);
+                providers.save(&path)?;
+                eprintln!("provider set for secret:{name} in {}", path.display());
+            }
+            SecretCommand::ProviderRemove { name } => {
+                let path = providers_path()?;
+                let mut providers = Providers::load(&path)?;
+                if !providers.remove(&name) {
+                    return Err(format!("no provider named {name}").into());
+                }
+                providers.save(&path)?;
+                eprintln!("removed the provider for secret:{name}");
+            }
+            SecretCommand::ProviderList { prefix } => {
+                let providers = Providers::load(&providers_path()?)?;
+                for name in providers.names(&prefix) {
+                    println!("{name}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn providers_path() -> Result<PathBuf, Box<dyn core::error::Error>> {
+        Providers::default_path().ok_or_else(|| "cannot tell where your home directory is".into())
+    }
+
+    /// The value, from stdin: typed at a terminal with echo off, or piped, in
+    /// which case one trailing line ending is dropped and nothing else.
+    fn read_value() -> Result<SecretValue, Box<dyn core::error::Error>> {
+        use std::io::{IsTerminal as _, Read as _};
+        let stdin = std::io::stdin();
+        let mut raw = zeroize::Zeroizing::new(String::new());
+        if stdin.is_terminal() {
+            eprint!("value (not shown): ");
+            let quiet = EchoOff::new()?;
+            let read = stdin.read_line(&mut raw);
+            drop(quiet);
+            eprintln!();
+            read?;
+        } else {
+            stdin.lock().read_to_string(&mut raw)?;
+        }
+        let kept = raw
+            .strip_suffix("\r\n")
+            .or_else(|| raw.strip_suffix('\n'))
+            .unwrap_or(&raw)
+            .len();
+        raw.truncate(kept);
+        if raw.is_empty() {
+            return Err("an empty secret is not stored".into());
+        }
+        Ok(SecretValue::new(core::mem::take(&mut *raw)))
+    }
+
+    /// The terminal's echo, off until dropped.
+    struct EchoOff {
+        #[cfg(all(unix, feature = "keychain"))]
+        restore: rustix::termios::Termios,
+    }
+
+    impl EchoOff {
+        #[cfg(all(unix, feature = "keychain"))]
+        fn new() -> Result<Self, Box<dyn core::error::Error>> {
+            use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+            let stdin = std::io::stdin();
+            let restore = tcgetattr(&stdin)
+                .map_err(|error| format!("cannot turn the terminal's echo off: {error}"))?;
+            let mut quiet = restore.clone();
+            quiet.local_modes.remove(LocalModes::ECHO);
+            tcsetattr(&stdin, OptionalActions::Now, &quiet)
+                .map_err(|error| format!("cannot turn the terminal's echo off: {error}"))?;
+            Ok(Self { restore })
+        }
+
+        // Refused rather than read with the echo on.
+        #[cfg(not(all(unix, feature = "keychain")))]
+        fn new() -> Result<Self, Box<dyn core::error::Error>> {
+            Err("this build cannot turn a terminal's echo off: pipe the value in instead".into())
+        }
+    }
+
+    #[cfg(all(unix, feature = "keychain"))]
+    impl Drop for EchoOff {
+        fn drop(&mut self) {
+            let _ = rustix::termios::tcsetattr(
+                std::io::stdin(),
+                rustix::termios::OptionalActions::Now,
+                &self.restore,
+            );
+        }
     }
 }

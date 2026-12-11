@@ -95,10 +95,11 @@ pub struct PageNode {
     /// What a screen reader would call it.
     #[serde(default)]
     pub name: Box<str>,
-    /// What it holds, for a field. Never set for a password field.
+    /// What it holds, for a field. Never set for a protected field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Box<str>>,
-    /// Whether it is a password field, whose value is never read.
+    /// Whether it is a password or one-time-code field, whose value is never
+    /// read and into which alone a secret may be typed.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub protected: bool,
     /// Supporting text beyond its name.
