@@ -14,11 +14,46 @@ fn observing_runs_the_command_line_that_observes() {
     assert_eq!(
         jev_pilot::mcp::invocation("observe", &serde_json::json!({"device": "abc123"})),
         Ok(vec![
+            "observe".to_owned(),
             "--device".to_owned(),
             "abc123".to_owned(),
-            "observe".to_owned(),
         ]),
     );
+}
+
+/// A subcommand is only recognised as the first word, so the line the server
+/// builds for a device must still read as that subcommand.
+#[test]
+fn observing_a_named_device_parses_as_the_observe_command() {
+    let line = jev_pilot::mcp::invocation("observe", &serde_json::json!({"device": "abc123"}))
+        .expect("observe builds a line");
+    let parsed = jev_pilot::cli::parse(line);
+    assert!(
+        matches!(parsed, Ok(jev_pilot::cli::Invocation::Observe { .. })),
+        "got {parsed:?}"
+    );
+}
+
+/// The desk a run reports to goes in among the options, so the goal after `--`
+/// is still the only goal and the run does not exit at once.
+#[test]
+fn a_run_line_with_its_desk_parses_as_one_goal() {
+    let line = jev_pilot::mcp::invocation(
+        "start_run",
+        &serde_json::json!({"device": "abc123", "goal": "Show the next slide", "steps": 3}),
+    )
+    .expect("start_run builds a line");
+    let line = jev_pilot::mcp::with_desk(line, std::path::Path::new("/tmp/desk"));
+    match jev_pilot::cli::parse(line) {
+        Ok(jev_pilot::cli::Invocation::Run {
+            goal, desk, device, ..
+        }) => {
+            assert_eq!(&*goal, "Show the next slide");
+            assert_eq!(desk.as_deref(), Some(std::path::Path::new("/tmp/desk")));
+            assert_eq!(device.as_deref(), Some("abc123"));
+        }
+        other => panic!("expected one run, got {other:?}"),
+    }
 }
 
 /// The helper is reported on by default and installed only when asked, because

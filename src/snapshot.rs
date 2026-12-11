@@ -307,6 +307,18 @@ impl core::error::Error for TapError {
     }
 }
 
+/// Whether `over` is a modal barrier: the full-screen "Dismiss" node a
+/// framework such as Flutter puts behind a dialog. A reader may list it after
+/// the dialog it sits under, so it must not count as drawn over the dialog's
+/// own rows, or nothing in the dialog could be tapped.
+fn is_modal_barrier(over: &Element, target: Bounds) -> bool {
+    over.label.trim().eq_ignore_ascii_case("dismiss")
+        && over.bounds.left <= target.left
+        && over.bounds.right >= target.right
+        && over.bounds.top <= target.top
+        && over.bounds.bottom >= target.bottom
+}
+
 /// Whether `over` hides part of the band between `top` and `bottom`.
 const fn over_covers(over: Bounds, top: i32, bottom: i32) -> bool {
     over.top < bottom && over.bottom > top
@@ -776,6 +788,7 @@ impl Snapshot {
             .elements
             .iter()
             .skip(usize::from(handle.index) + 1)
+            .filter(|element| !is_modal_barrier(element, target))
             .map(|element| element.bounds)
             .filter(|over| over.left <= x && x < over.right)
         {
