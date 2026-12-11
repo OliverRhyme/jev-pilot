@@ -408,3 +408,15 @@ clicking links only. Five things it showed:
 
 Headless at its default size, example.com's "Learn more" was covered by a
 paragraph and the tap was refused; a visible window had no such trouble.
+
+## 2026-12-11 — Browser, a click refused on a scrolled page (Chromium 1255, Linux)
+
+On books.toscrape.com every tap on "next", 2514px down the page, was refused
+with "nothing is drawn where it is", on screen or not, in 0.2.1 too.
+`DOM.getNodeForLocation` found nothing at the viewport point (824, 809) and
+found the link at (824, 3323): this Chromium takes the point from the top of
+the page. Clicks near the top of a page had worked because there the two
+agree. The hit test now looks again with the scroll added when it finds
+nothing; the click itself still goes to the viewport point. With it, a
+desk-driven scrape of the Mystery category took all 32 titles across both
+pages, Jev choosing the category and each next page.
