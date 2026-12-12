@@ -373,40 +373,6 @@ fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
 ///
 /// `urls` are the addresses `navigate` may go to, for a browser; `after` says
 /// what only this kind of device can say once the run is over.
-/// Jev, or nobody: a desk-only run sends every step to the desk.
-enum AnyJudge<J> {
-    Real(J),
-    DeskOnly,
-}
-
-impl<J: jev_pilot::pilot::Judge> jev_pilot::pilot::Judge for AnyJudge<J> {
-    type Error = J::Error;
-
-    fn evaluate(
-        &self,
-        state: serde_json::Value,
-        questions: &jev_pilot::step::StepQuestions<'_>,
-    ) -> Result<jev_pilot::step::StepAnswers, Self::Error> {
-        match self {
-            Self::Real(judge) => judge.evaluate(state, questions),
-            Self::DeskOnly => Ok(desk_only_answers()),
-        }
-    }
-}
-
-/// An answer sure of nothing, so the step goes to the desk.
-fn desk_only_answers() -> jev_pilot::step::StepAnswers {
-    #[allow(clippy::expect_used)]
-    serde_json::from_value(serde_json::json!({
-        "operation": {"type": "choice", "choice": "wait", "confidence": 0.0,
-            "probabilities": {"wait": 0.0}},
-        "goal_met": {"type": "score", "score": 1.0, "confidence": 1.0,
-            "probabilities": {"0": 0.0, "1": 1.0, "2": 0.0}},
-        "is_error_screen": {"type": "noul", "noul": 0.0}
-    }))
-    .expect("a fixed answer that parses")
-}
-
 fn drive<D>(
     device: D,
     platform: &dyn Platform,
@@ -459,9 +425,9 @@ where
     // Desk-only: every step goes straight to the desk, and Jev is not asked
     // about the screen at all. For a caller that asks its own questions.
     let judge = if std::env::var_os("JEV_PILOT_DESK_ONLY").is_some() {
-        AnyJudge::DeskOnly
+        jev_pilot::pilot::unsure::Asking::Nobody
     } else {
-        AnyJudge::Real(recorded)
+        jev_pilot::pilot::unsure::Asking::Judge(recorded)
     };
     let choosing = Rc::clone(&desk);
     let writing = Rc::clone(&desk);
