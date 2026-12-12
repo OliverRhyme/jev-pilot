@@ -283,7 +283,10 @@ impl Memory {
                 said,
                 key,
             } => {
+                // A key the device refused to press was never pressed, so the
+                // pad is still waiting for it.
                 match key {
+                    _ if refused => {}
                     Key::Next => self.entered += 1,
                     Key::Delete => self.entered = self.entered.saturating_sub(1),
                     Key::Other => {}

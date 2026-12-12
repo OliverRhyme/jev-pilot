@@ -441,3 +441,35 @@ fn a_key_waited_out_is_not_counted() {
     memory.arrive(1, true);
     assert_eq!(memory.entered(), 1);
 }
+
+/// A key the device refused to press was never pressed, so it does not count
+/// towards the sequence. Counted, the run would name the next key as the one
+/// to press while the pad still waited for this one, and the PIN would go in
+/// one digit short.
+#[test]
+fn a_refused_key_press_does_not_count() {
+    let mut memory = Memory::new();
+    memory.arrive(1, true);
+    memory.end(Ended::Acted {
+        did: "Tapped a key",
+        refused: true,
+        moved: false,
+        said: None,
+        key: Key::Next,
+    });
+
+    assert_eq!(memory.entered(), 0);
+
+    memory.arrive(1, true);
+    memory.end(pressed(Key::Next));
+    memory.arrive(1, true);
+    memory.end(Ended::Acted {
+        did: "Tapped delete",
+        refused: true,
+        moved: false,
+        said: None,
+        key: Key::Delete,
+    });
+
+    assert_eq!(memory.entered(), 1, "a refused delete takes nothing back");
+}
