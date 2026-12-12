@@ -47,7 +47,8 @@ node --test 'extension/test/*.test.js'
   `Judge`, `adb` invocations are tested as argument vectors, and hierarchy parsing uses the XML
   dumps in `tests/fixtures/`. Whole Android runs (`tests/link.rs`) are played through a scripted
   `Host` against the conversations in `tests/fixtures/helper/` (its `README.md` gives the format):
-  every adb call, request and wait must be the next turn, so a wait is checked and never spent. DevTools traffic is checked as JSON messages over a scripted wire;
+  every adb call, request and wait must be the next turn, so a wait is checked and never spent. DevTools traffic is checked as JSON messages over a scripted wire
+  (`tests/scripted/mod.rs`, shared by `tests/cdp.rs` and `tests/session.rs`);
   `tests/fixtures/cdp/` holds a real Chrome's replies (how to record them again is at the top of
   `tests/cdp.rs`), and `tests/fixtures/browser/` holds page reads for the Browser platform.
   `tests/fixtures/extension/` holds recorded bridge conversations (its `README.md` gives the
@@ -85,7 +86,8 @@ screen, and the loop does not know which it is driving.
   sits behind the `http` feature. The wire types are written by hand because no Rust SDK exists.
 - **`pilot`**: the synchronous loop. `Judge` is the seam that tests script. `Escalate` is where
   impasses go. An escalation answers with an index into the same catalog Jev saw and can never
-  build an action of its own. Asking Jev again about an unchanged screen is pointless, because it
+  build an action of its own. `pilot::unsure::Unsure` is the desk-only judge (`JEV_PILOT_DESK_ONLY`):
+  sure of nothing, so every step goes to the desk; `Asking` picks it or a real judge per run. Asking Jev again about an unchanged screen is pointless, because it
   gives the same distribution.
 - **`platform`**: `Platform` covers only hierarchy parsing and the system gestures available. The
   Android reader is verified on a Pixel 8 Pro. The iOS reader has never run on hardware, and its
@@ -146,6 +148,14 @@ screen, and the loop does not know which it is driving.
     failure; `launch` starts a fresh browser on a throwaway profile that holds a file lock for as
     long as its run lives, so a profile whose lock is free belongs to a run that has gone;
     `device` is `BrowserDevice`, the `Device` over any engine.
+  - `session` turns a wire the caller has opened into the device a run drives, in three states
+    that come in order: `Opened::prove` asks `Browser.getVersion` before anything else and gives
+    `Proved` (its tabs; `close` for a listing) only from Chrome, and `Proved::drive` applies the
+    tab rule (`--open` on the owner's browser opens a new tab; a fresh browser's one blank tab is
+    the run's; otherwise the `--tab` one) and gives `Session`, the `Device`. A browser the run
+    started rides along as a type parameter whose `Drop` reaps it; a session closes it, reaps it,
+    and only then lets the engine detach. `main.rs` keeps opening the wire per mode, `Started`
+    and the Ctrl-C handler, because a process-wide signal handler is a program's business.
   - `bridge` is the protocol between a run, the host and the extension (message types, framing,
     size limits, the nonce handshake, the pinned extension ID and its manifest `key`);
     `extension` translates CDP to bridge frames and back, and `ExtensionWire` is a `Wire` over any
@@ -207,8 +217,9 @@ screen, and the loop does not know which it is driving.
   `RunRequest`, `parse` and `to_args` together, and in that test's table. `BrowserFlags` is the
   browser flags' raw form, public so that another program fills it in and `target()` applies the
   mode rules. The browser flags parse into an optional `BrowserTarget` on `Run`, `Observe`
-  and `Devices`; `main.rs` connects once (attach mode raises Chrome's prompt on every handshake,
-  so it never probes or retries), checks the endpoint is Chrome, and runs the same loop. The
+  and `Devices`; `main.rs` opens the wire once (attach mode raises Chrome's prompt on every
+  handshake, so it never probes or retries), hands it to `browser::session`, which checks the
+  endpoint is Chrome, and runs the same loop. The
   `extension` subcommand (`install`, `status`, `uninstall`, `log`, `policy sites
   add|remove <origin>`, `policy owner-tabs group|never`, `policy run-tabs keep|close`) and host mode parse into their own
   `Invocation`s.
