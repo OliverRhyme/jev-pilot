@@ -24,3 +24,30 @@ fn a_device_read_through_the_cli_asks_only_for_the_dump() {
     drop(phone);
     conversation.finished();
 }
+
+/// The read after a borrowed screen finds the helper still rebinding, and
+/// that one failure is waited out. When the read after the wait is refused
+/// for its token, another driver has pushed its own meanwhile: pushing ours
+/// again wins the session back, as on every other read, rather than giving
+/// the helper up for the rest of the run.
+#[test]
+fn a_refused_token_on_the_read_after_a_borrow_does_not_end_the_helpers_use() {
+    let conversation = Conversation::load("read-after-borrow-refused");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    let withheld = phone.observe().expect("the CLI reads the withheld screen");
+    assert!(withheld.worth_acting_on());
+    assert_eq!(phone.reader().borrowed(), 1);
+    let next = phone.observe().expect("the helper reads the next screen");
+
+    assert!(next.worth_acting_on());
+    assert!(
+        phone.reader().uses_helper(),
+        "a refused token is won back, not a lost helper: {:?}",
+        phone.reader().why()
+    );
+    drop(phone);
+    conversation.finished();
+}

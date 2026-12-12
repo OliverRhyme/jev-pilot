@@ -1,0 +1,8 @@
+[
+  {"adb": "shell dumpsys package dev.jevpilot.helper", "out": "    versionCode=1 minSdk=24 targetSdk=36\n"},
+  {"adb": "shell settings get secure enabled_accessibility_services",
+   "out": "dev.jevpilot.helper/dev.jevpilot.helper.PilotAccessibilityService\n"},
+  {"adb": "forward --list", "out": "SERIAL tcp:40001 tcp:18877\n", "note": "a tunnel left by an earlier run is reused"},
+  {"ask": "GET :40001/ping", "body": {"success":true,"service":"PilotAccessibilityService","version_code":1,"version_name":"0.1.0","protocol_version":2,"port":18877,"auth_required":true,"token_set":false,"authenticated":false}},
+  {"push": "dev.jevpilot.helper"}
+]

@@ -18,6 +18,9 @@ its kind comes first:
 | `{"ask": "GET :<port>/<path>"}` | one loopback request; `"token"` names the package whose last pushed token it must carry (absent: no token); `"sent"` is the JSON body a POST must send | `"status"` (default 200) and `"body"` or `"body_file"`, or `"unreachable": "<why>"` |
 | `{"pause": <ms>}` | a wait of exactly that long | |
 
+`{"include": "<name>"}` stands for every turn of `<name>.json`, so the opening
+every helper run shares (`attach.json`) is written once.
+
 Any turn may carry a `"note"`, which is ignored. Tokens are never written
 down: they are fresh every run, so a push is remembered by the player and a
 request's token is checked against it. Bodies sent are compared as JSON values,

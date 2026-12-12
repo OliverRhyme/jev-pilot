@@ -445,3 +445,13 @@ An app that sets `FLAG_SECURE` gave the helper no rows where the privileged
 reader read 9, and reading fell back to uiautomator for that screen, which
 worked. That is the window being withheld from accessibility services, not a
 fault.
+
+## 2026-12-12 — Android, the read after a borrowed screen (replayed, no hardware)
+
+The same gap as the refused gestures above, one level down, found by playing a
+conversation through a scripted host rather than on a phone. After a screen is
+borrowed from the CLI, the next helper read is expected to fail once while the
+service rebinds; it is waited out for 1.5s and read again. That second read
+did not push the token again on a 401, so a driver that took the session
+during the wait gave the helper up for the rest of the run. It now wins the
+session back as every other read does. Not yet seen on hardware.

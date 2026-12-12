@@ -1243,7 +1243,13 @@ impl<H: Host> AdbDevice<H> {
                         && self.reader.forgives_a_failure() =>
                 {
                     self.host.pause(Duration::from_millis(Self::REBIND_MS));
-                    match self.read_helper(&endpoint, token.as_deref()) {
+                    // The wait is long enough for another driver to take the
+                    // session, and the read after it wins it back like any
+                    // other.
+                    match crate::device::helper::with_session_reclaimed(
+                        || self.read_helper(&endpoint, token.as_deref()),
+                        || self.push_session(),
+                    ) {
                         Ok(raw) => {
                             self.saw_an_application = Adb::shows_an_application(&raw);
                             if self.saw_an_application {

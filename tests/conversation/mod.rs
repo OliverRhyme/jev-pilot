@@ -44,8 +44,7 @@ impl Conversation {
 
     /// A conversation written in the test itself.
     pub fn parse(name: &str, raw: &str) -> Self {
-        let turns: Vec<Value> = serde_json::from_str(raw)
-            .unwrap_or_else(|e| panic!("{name} is not a list of turns: {e}"));
+        let turns = expand(name, raw);
         Self(Rc::new(RefCell::new(State {
             name: name.to_owned(),
             turns,
@@ -116,6 +115,21 @@ fn fail(message: &str) -> ! {
         std::process::abort()
     }
     panic!("{message}")
+}
+
+/// The turns of a conversation, with each `{"include": "<name>"}` replaced by
+/// the turns of that conversation: attaching to the helper is the same dozen
+/// turns at the start of many runs.
+fn expand(name: &str, raw: &str) -> Vec<Value> {
+    let turns: Vec<Value> =
+        serde_json::from_str(raw).unwrap_or_else(|e| panic!("{name} is not a list of turns: {e}"));
+    turns
+        .into_iter()
+        .flat_map(|turn| match turn.get("include").and_then(Value::as_str) {
+            Some(other) => expand(other, &fixture(&format!("helper/{other}.json"))),
+            None => vec![turn],
+        })
+        .collect()
 }
 
 fn fixture(name: &str) -> String {
