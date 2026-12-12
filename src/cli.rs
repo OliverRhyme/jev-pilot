@@ -499,6 +499,21 @@ pub struct BrowserTarget {
     pub skip: Vec<Box<str>>,
 }
 
+impl BrowserTarget {
+    /// Whether the owner's tabs are to be named by id and site alone,
+    /// wherever they are listed.
+    #[must_use]
+    pub fn sites_only(&self) -> bool {
+        matches!(
+            self.mode,
+            BrowserMode::Attach {
+                sites_only: true,
+                ..
+            } | BrowserMode::Extension { sites_only: true }
+        )
+    }
+}
+
 /// A command line that could not be understood.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]

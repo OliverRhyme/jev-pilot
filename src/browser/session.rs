@@ -23,7 +23,7 @@ use crate::browser::discover::{AttachError, TabChoice, choose_tab, is_chrome, pa
 use crate::browser::engine::{BrowserCommand, BrowserEngine as _, CdpEngine, EngineError};
 use crate::browser::launch::{Fresh, LaunchError};
 use crate::browser::transport::{Connection, TransportError, Wire};
-use crate::cli::{BrowserMode, BrowserTarget};
+use crate::cli::BrowserTarget;
 use crate::device::{Command, Device};
 use crate::platform::browser::Browser;
 use crate::platform::page::PageTab;
@@ -151,7 +151,7 @@ impl<W: Wire, S> Proved<W, S> {
         } = self;
         let unchosen = |choice| SessionError::Tab {
             choice,
-            sites_only: sites_only(target),
+            sites_only: target.sites_only(),
         };
         let engine = match (&target.open, started.is_some()) {
             (Some(url), false) => CdpEngine::open(wire, url)?,
@@ -173,17 +173,6 @@ impl<W: Wire, S> Proved<W, S> {
             started,
         })
     }
-}
-
-/// Whether the target asks for tabs to be listed by id and site alone.
-fn sites_only(target: &BrowserTarget) -> bool {
-    matches!(
-        target.mode,
-        BrowserMode::Attach {
-            sites_only: true,
-            ..
-        } | BrowserMode::Extension { sites_only: true }
-    )
 }
 
 /// A browser session: the device a run drives, and the browser this run
