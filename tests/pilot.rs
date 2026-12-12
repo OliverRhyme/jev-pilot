@@ -1975,12 +1975,9 @@ mod browser {
             Ok(again)
         }
         fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
+            let said = self.outcomes.get(self.performed.len()).copied().flatten();
             self.performed.push(command.clone());
-            Ok(Performed::Done)
-        }
-        fn outcome(&mut self) -> Option<Box<str>> {
-            let index = self.performed.len().checked_sub(1)?;
-            self.outcomes.get(index).copied().flatten().map(Box::from)
+            Ok(said.map_or(Performed::Done, |words| Performed::Said(words.into())))
         }
     }
 
@@ -2345,11 +2342,11 @@ impl Device for RefusesFirstTap {
     fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.taps += 1;
+            if self.taps == 1 {
+                return Ok(Performed::Refused("the tap was not made: covered".into()));
+            }
         }
         Ok(Performed::Done)
-    }
-    fn refused(&mut self) -> bool {
-        self.taps == 1
     }
 }
 

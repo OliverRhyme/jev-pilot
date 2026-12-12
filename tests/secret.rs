@@ -286,7 +286,6 @@ struct Login {
     /// Which rows are marked as password fields.
     protected: Vec<bool>,
     /// What the device says the last command did.
-    outcome: Option<Box<str>>,
     /// Whether typing fails, with an error that repeats the text.
     breaks: bool,
 }
@@ -296,7 +295,6 @@ impl Login {
         Self {
             typed: Vec::new(),
             protected,
-            outcome: None,
             breaks: false,
         }
     }
@@ -341,12 +339,11 @@ impl Device for Login {
                 return Err(Broke(text.to_string()));
             }
             self.typed.push(text.to_string());
-            self.outcome = Some(format!("the field now holds \u{201c}{text}\u{201d}").into());
+            return Ok(Performed::Said(
+                format!("the field now holds \u{201c}{text}\u{201d}").into(),
+            ));
         }
         Ok(Performed::Done)
-    }
-    fn outcome(&mut self) -> Option<Box<str>> {
-        self.outcome.take()
     }
 }
 
