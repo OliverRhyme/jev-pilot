@@ -64,6 +64,17 @@ impl Script {
         self
     }
 
+    /// Note something that happened off the wire in the order, so a test
+    /// can see where it fell among the messages.
+    pub fn note(&self, what: &str) {
+        self.order.borrow_mut().push(what.to_owned());
+    }
+
+    /// Forget the order so far.
+    pub fn clear_order(&self) {
+        self.order.borrow_mut().clear();
+    }
+
     /// Forget what was sent so far.
     pub fn clear_sent(&self) {
         self.sent.borrow_mut().clear();

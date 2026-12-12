@@ -836,3 +836,129 @@ fn a_tab_listing_by_site_shows_no_titles_or_paths() {
         "A1  Inbox  https://mail.example.test/inbox"
     );
 }
+
+// --- opening a session: Opened, Proved, Session ---
+
+mod scripted;
+
+use jev_pilot::browser::session::{Opened, SessionError};
+use scripted::Script;
+
+fn recorded(name: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/cdp/signup/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("a recorded reply");
+    serde_json::from_str(&text).expect("JSON")
+}
+
+/// A wire to the owner's browser, which this run did not start.
+fn attached(script: &Script) -> Opened<Script, Reaped> {
+    Opened::attached(script.clone())
+}
+
+/// A browser this run started, whose reaping is noted in the script's order.
+struct Reaped(Script);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        self.0.note("reaped");
+    }
+}
+
+/// What a stale port file can lead to: something that answers, and is not
+/// Chrome.
+fn not_chrome(script: &Script) {
+    script.on("Browser.getVersion", json!({"product": "Firefox/140.0"}));
+}
+
+/// A stale port file can name a port another program now holds, so the first
+/// thing sent on any wire is the version question, and when the answer is not
+/// Chrome nothing else is sent at all.
+#[test]
+fn nothing_is_sent_before_the_browser_has_said_it_is_chrome() {
+    let script = Script::new();
+    not_chrome(&script);
+
+    let Err(error) = attached(&script).prove() else {
+        panic!("something that is not Chrome was taken for it");
+    };
+
+    assert_eq!(script.methods(), ["Browser.getVersion"]);
+    assert!(
+        matches!(error, SessionError::Attach(AttachError::NotChrome { .. })),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("nothing was typed"), "{error}");
+}
+
+/// A browser this run started is not a stale endpoint: the refusal names the
+/// binary that was started, and the browser is reaped.
+#[test]
+fn a_started_browser_that_is_not_chrome_names_its_binary_and_is_reaped() {
+    let script = Script::new();
+    not_chrome(&script);
+
+    let Err(error) = Opened::started(
+        script.clone(),
+        Reaped(script.clone()),
+        PathBuf::from("/opt/other/browser"),
+    )
+    .prove() else {
+        panic!("something that is not Chrome was taken for it");
+    };
+
+    assert!(error.to_string().contains("/opt/other/browser"), "{error}");
+    assert_eq!(script.order(), ["sent Browser.getVersion", "reaped"]);
+}
+
+/// Once the browser has said it is Chrome, its tabs are listed.
+#[test]
+fn a_proved_browser_lists_its_tabs() {
+    let script = Script::new();
+    script
+        .on("Browser.getVersion", recorded("version"))
+        .on("Target.getTargets", recorded("targets"));
+
+    let proved = attached(&script).prove().expect("Chrome");
+
+    assert_eq!(
+        script.methods(),
+        ["Browser.getVersion", "Target.getTargets"]
+    );
+    assert_eq!(proved.tabs(), page_tabs(&recorded("targets")));
+}
+
+/// Done after listing, a browser this run started is closed before it is
+/// reaped.
+#[test]
+fn closing_a_proved_started_browser_closes_it_before_it_is_reaped() {
+    let script = Script::new();
+    script.on("Browser.getVersion", recorded("version"));
+    let proved = Opened::started(
+        script.clone(),
+        Reaped(script.clone()),
+        PathBuf::from("/opt/chrome"),
+    )
+    .prove()
+    .expect("Chrome");
+    script.clear_order();
+
+    proved.close();
+
+    assert_eq!(script.order(), ["sent Browser.close", "reaped"]);
+}
+
+/// The owner's browser is only let go of: nothing is closed.
+#[test]
+fn closing_a_proved_attached_browser_closes_nothing() {
+    let script = Script::new();
+    script.on("Browser.getVersion", recorded("version"));
+    let proved = attached(&script).prove().expect("Chrome");
+    script.clear_order();
+
+    proved.close();
+
+    assert_eq!(script.order(), Vec::<String>::new());
+}
