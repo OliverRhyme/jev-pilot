@@ -446,3 +446,105 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
         })),
     );
 }
+
+/// A step as the loop reports it, with nothing on screen worth recording.
+fn a_step(index: u32) -> jev_pilot::pilot::StepReport<'static> {
+    use jev_pilot::judgment::{Confidence, Progress};
+    jev_pilot::pilot::StepReport {
+        index,
+        rows: vec!["Settings".to_owned()],
+        says: vec!["Welcome".to_owned()],
+        unavailable: Vec::new(),
+        repeating: None,
+        app: Some("com.example"),
+        url: None,
+        chosen: None,
+        secret: None,
+        operation_confidence: Confidence::new(0.8).expect("valid"),
+        target_confidence: None,
+        goal_met: Progress::UnderWay,
+        is_error_screen: 0.1,
+        outcome: None,
+        acted: false,
+        read_ms: 5,
+        step_ms: 9,
+        waited_ms: 0,
+        judged_ms: 3,
+        settled_ms: 0,
+    }
+}
+
+/// Each step a run takes is one JSON line in `steps.jsonl`, the transcript an
+/// outside program reads to see where a run has got to.
+#[test]
+fn a_step_is_recorded_as_one_line_of_the_transcript() {
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-record");
+
+    desk.record(&a_step(1));
+    desk.record(&a_step(2));
+
+    let transcript = std::fs::read_to_string(dir.join("steps.jsonl")).expect("a transcript");
+    let lines: Vec<serde_json::Value> = transcript
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON value per line"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{transcript}");
+    assert_eq!(lines[1]["step"], 2);
+    assert_eq!(lines[1]["app"], "com.example");
+    assert_eq!(lines[1]["rows"], serde_json::json!(["Settings"]));
+    assert_eq!(lines[1]["screen_says"], serde_json::json!(["Welcome"]));
+    assert_eq!(lines[1]["goal_met"], "under way");
+    assert_eq!(lines[1]["acted"], false);
+}
+
+/// A run that ends writes down how, once, in `ending.json`, and takes away any
+/// question it left, which nobody is now there to answer.
+#[test]
+fn a_run_that_ends_leaves_its_ending_on_the_desk() {
+    use jev_pilot::desk::Closing;
+    use jev_pilot::pilot::Ending;
+
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-close");
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 3 },
+        actions: 2,
+    });
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["ending"], "OutOfSteps { limit: 3 }");
+    assert_eq!(ending["actions"], 2);
+    assert!(ending.get("note").is_none(), "{ending}");
+    assert!(!dir.join("ask.json").exists(), "the question it left");
+}
+
+/// A goal met before anything was done is often a stale screen left by an
+/// earlier run, so the ending says so.
+#[test]
+fn an_ending_with_nothing_done_says_so() {
+    use jev_pilot::act::Outcome;
+    use jev_pilot::desk::Closing;
+    use jev_pilot::pilot::Ending;
+
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-close-idle");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::Finished(Outcome::Achieved),
+        actions: 0,
+    });
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["ending"], "Finished(Achieved)");
+    assert!(
+        ending["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("nothing was done"),
+        "{ending}"
+    );
+}

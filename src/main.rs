@@ -20,14 +20,13 @@
 //! Either way the answer resolves through the same catalog Jev was offered, so
 //! an outside decider inherits every constraint: it cannot name an operation
 //! the platform lacks, a row that is not on screen, or a coordinate.
-use std::io::Write as _;
 
 use jev_pilot::{
     act::Catalog,
     cli::{self, Invocation},
     client::http::SystemOne,
     credential::ApiKey,
-    desk::Desk,
+    desk::{Closing, Desk},
     device::Device as _,
     device::adb::{Adb, AdbDevice},
     device::helper::BUNDLED,
@@ -509,6 +508,7 @@ where
     };
     let choosing = Rc::clone(&desk);
     let writing = Rc::clone(&desk);
+    let recording = Rc::clone(&desk);
 
     let mut pilot = Pilot::new(device, judge, platform)
         .with_floors(floors)
@@ -524,72 +524,23 @@ where
         .writing_with(move |request: &Writing<'_>| writing.compose(request))
         .watching(move |step: &jev_pilot::pilot::StepReport<'_>| {
             report(step);
-            transcribe(&transcript, step);
+            recording.record(step);
         });
 
     let ending = pilot.pursue(goal)?;
+    let closing = Closing::Ended {
+        ending: &ending,
+        actions: pilot.actions_taken(),
+    };
+    // Printed as well as recorded: a person at the terminal reads the ending
+    // here, and the desk keeps it for whatever is answering from outside.
     println!("\nending : {ending:?}");
-    // Printed with the ending, which is all a caller of the MCP server is
-    // shown of it: a goal met before anything was done is often a stale
-    // screen left by an earlier run rather than work this one did.
-    if matches!(
-        ending,
-        jev_pilot::pilot::Ending::Finished(jev_pilot::act::Outcome::Achieved)
-    ) && pilot.actions_taken() == 0
-    {
-        println!(
-            "note   : nothing was done; the goal already held on the screen the run started on"
-        );
+    if let Some(note) = closing.note() {
+        println!("note   : {note}");
     }
+    desk.close(&closing);
     after(pilot.device());
-    let _ = std::fs::remove_file(dir.join("ask.json"));
     Ok(())
-}
-
-/// One line per step, and one more for what it chose.
-/// Append one step to the run's transcript.
-///
-/// A run that ends early otherwise leaves only its ending: "blocked", with no
-/// way to ask blocked by what, because only an impasse ever prints a screen.
-/// One line per step, as JSON, so the answer is on disk when the question is
-/// asked afterwards rather than needing the run done again.
-fn transcribe(to: &std::path::Path, step: &jev_pilot::pilot::StepReport<'_>) {
-    let line = serde_json::json!({
-        "step": step.index,
-        "app": step.app,
-        "url": step.url,
-        "rows": step.rows,
-        "screen_says": step.says,
-        "unavailable": step.unavailable,
-        "repeating": step.repeating,
-        "acted": step.acted,
-        "outcome": step.outcome,
-        "read_ms": step.read_ms,
-        "step_ms": step.step_ms,
-        "waited_ms": step.waited_ms,
-        "judged_ms": step.judged_ms,
-        "settled_ms": step.settled_ms,
-        // A secret PIN's key is a row named by its digit, so such a step is
-        // recorded by what it did instead.
-        "chosen": step
-            .secret
-            .clone()
-            .or_else(|| step.chosen.map(|act| format!("{act:?}"))),
-        "operation_confidence": step.operation_confidence.get(),
-        "target_confidence": step.target_confidence.map(jev_pilot::judgment::Confidence::get),
-        "goal_met": step.goal_met.to_string(),
-        "is_error_screen": step.is_error_screen,
-    });
-    // A transcript that cannot be written must not end the run it is
-    // describing: it is an account of the work, not the work.
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(to)
-        && let Ok(line) = serde_json::to_string(&line)
-    {
-        let _ = writeln!(file, "{line}");
-    }
 }
 
 fn report(step: &jev_pilot::pilot::StepReport<'_>) {

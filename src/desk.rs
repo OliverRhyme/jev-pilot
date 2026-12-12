@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use crate::act::Operation;
 use crate::judgment::Confidence;
-use crate::pilot::{Impasse, Resolution, Writing};
+use crate::pilot::{Ending, Impasse, Resolution, StepReport, Writing};
 
 /// Where a question goes, and where an answer may come from.
 ///
@@ -107,8 +107,8 @@ impl Desk {
     /// Returns `TimedOut` when nobody answered, and any error from writing the
     /// question to the desk or the prompt to the terminal.
     pub fn ask(&self, question: &serde_json::Value, prompt: &str) -> std::io::Result<Answer> {
-        let ask = self.dir.join("ask.json");
-        let answer = self.dir.join("answer.json");
+        let ask = self.dir.join(ASK);
+        let answer = self.dir.join(ANSWER);
         let _ = std::fs::remove_file(&answer);
         std::fs::write(&ask, serde_json::to_string_pretty(question)?)?;
 
@@ -267,6 +267,123 @@ impl Desk {
         Ok(Box::<str>::from(text))
     }
 }
+
+impl Desk {
+    /// Append one step to the run's transcript, `steps.jsonl`.
+    ///
+    /// A run that ends early otherwise leaves only its ending: "blocked", with
+    /// no way to ask blocked by what, because only an impasse ever prints a
+    /// screen. One line per step, as JSON, so the answer is on disk when the
+    /// question is asked afterwards rather than needing the run done again.
+    ///
+    /// A transcript that cannot be written does not end the run it describes:
+    /// it is an account of the work, not the work, so errors are ignored.
+    pub fn record(&self, step: &StepReport<'_>) {
+        let line = serde_json::json!({
+            "step": step.index,
+            "app": step.app,
+            "url": step.url,
+            "rows": step.rows,
+            "screen_says": step.says,
+            "unavailable": step.unavailable,
+            "repeating": step.repeating,
+            "acted": step.acted,
+            "outcome": step.outcome,
+            "read_ms": step.read_ms,
+            "step_ms": step.step_ms,
+            "waited_ms": step.waited_ms,
+            "judged_ms": step.judged_ms,
+            "settled_ms": step.settled_ms,
+            // A secret PIN's key is a row named by its digit, so such a step
+            // is recorded by what it did instead.
+            "chosen": step
+                .secret
+                .clone()
+                .or_else(|| step.chosen.map(|act| format!("{act:?}"))),
+            "operation_confidence": step.operation_confidence.get(),
+            "target_confidence": step.target_confidence.map(Confidence::get),
+            "goal_met": step.goal_met.to_string(),
+            "is_error_screen": step.is_error_screen,
+        });
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(STEPS))
+            && let Ok(line) = serde_json::to_string(&line)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    /// Write down how the run ended, in `ending.json`, and take away any
+    /// question it left.
+    ///
+    /// Written once, as the last thing a run does to its desk, so whatever is
+    /// answering can tell a run that is over from one that is working by one
+    /// small read. Before it existed the ending was a line of the run's output
+    /// that the MCP server searched for, and a run that never printed one was
+    /// waited on as if it were still going.
+    ///
+    /// The question goes first: nobody is left to read an answer to it.
+    /// Errors are ignored, because a run that cannot write its ending has
+    /// still ended, and says so on the terminal too.
+    pub fn close(&self, how: &Closing<'_>) {
+        let _ = std::fs::remove_file(self.dir.join(ASK));
+        let record = match how {
+            Closing::Ended { ending, actions } => {
+                let mut record = serde_json::json!({
+                    "ending": format!("{ending:?}"),
+                    "actions": actions,
+                });
+                if let Some(note) = how.note() {
+                    record["note"] = note.into();
+                }
+                record
+            }
+        };
+        let _ = std::fs::write(self.dir.join(ENDING), record.to_string());
+    }
+}
+
+/// How a run left its desk.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum Closing<'a> {
+    /// The loop reached an ending.
+    Ended {
+        /// How it ended.
+        ending: &'a Ending,
+        /// How many actions the run carried out on the way.
+        actions: u32,
+    },
+}
+
+impl Closing<'_> {
+    /// A word on the ending, when it needs one.
+    ///
+    /// A goal met before anything was done is often a stale screen left by an
+    /// earlier run rather than work this one did, and the bare ending reads
+    /// as success either way.
+    #[must_use]
+    pub fn note(&self) -> Option<&'static str> {
+        match self {
+            Self::Ended {
+                ending: Ending::Finished(crate::act::Outcome::Achieved),
+                actions: 0,
+            } => Some("nothing was done; the goal already held on the screen the run started on"),
+            Self::Ended { .. } => None,
+        }
+    }
+}
+
+/// The question a run is waiting on.
+const ASK: &str = "ask.json";
+/// The answer to it, written by whatever is answering.
+const ANSWER: &str = "answer.json";
+/// The run's transcript, one JSON line per step.
+const STEPS: &str = "steps.jsonl";
+/// How the run ended, written once.
+const ENDING: &str = "ending.json";
 
 /// An answer written as JSON, resolved through the same catalog a typed one is.
 ///
