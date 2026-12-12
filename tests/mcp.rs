@@ -46,9 +46,12 @@ fn a_run_line_with_its_desk_parses_as_one_goal() {
     .expect("start_run builds a line");
     let line = jev_pilot::mcp::with_desk(line, std::path::Path::new("/tmp/desk"));
     match jev_pilot::cli::parse(line) {
-        Ok(jev_pilot::cli::Invocation::Run {
-            goal, desk, device, ..
-        }) => {
+        Ok(jev_pilot::cli::Invocation::Run(jev_pilot::cli::RunRequest {
+            goal,
+            desk,
+            device,
+            ..
+        })) => {
             assert_eq!(&*goal, "Show the next slide");
             assert_eq!(desk.as_deref(), Some(std::path::Path::new("/tmp/desk")));
             assert_eq!(device.as_deref(), Some("abc123"));

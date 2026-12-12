@@ -2,7 +2,7 @@
 //! as the run it described. Pure: nothing here starts a process.
 #![cfg(feature = "mcp")]
 
-use jev_pilot::cli::{BrowserMode, Invocation, parse};
+use jev_pilot::cli::{BrowserMode, Invocation, RunRequest, parse};
 use serde_json::{Value, json};
 
 /// Every field a `start_run` call can carry, each in at least one request,
@@ -56,7 +56,7 @@ fn strings(value: &Value) -> Vec<String> {
 fn every_run_request_reads_back_as_itself() {
     for request in requests() {
         let line = jev_pilot::mcp::invocation("start_run", &request).expect("startable");
-        let Ok(Invocation::Run {
+        let Ok(Invocation::Run(RunRequest {
             goal,
             device,
             accept,
@@ -67,7 +67,7 @@ fn every_run_request_reads_back_as_itself() {
             keys,
             browser,
             ..
-        }) = parse(line.clone())
+        })) = parse(line.clone())
         else {
             panic!("{line:?} is not a run");
         };

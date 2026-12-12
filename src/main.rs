@@ -184,19 +184,21 @@ fn run() -> Result<(), Box<dyn core::error::Error>> {
         } => web::observe(&browser),
         Invocation::Helper { device, install } => manage_helper(device.as_deref(), install),
         Invocation::Secret(command) => secrets::command(command),
-        Invocation::Run {
-            goal,
-            device,
-            accept,
-            steps,
-            floors,
-            app,
-            texts,
-            plan,
-            keys,
-            desk,
-            browser,
-        } => {
+        Invocation::Run(request) => {
+            let floors = request.floors();
+            let cli::RunRequest {
+                goal,
+                device,
+                accept,
+                steps,
+                app,
+                texts,
+                plan,
+                keys,
+                desk,
+                browser,
+                ..
+            } = request;
             let plan = Plan {
                 goal,
                 accept,
@@ -1057,7 +1059,7 @@ mod bridge {
     use jev_pilot::browser::host::channel::{Place, connect_run, host_answers};
     use jev_pilot::browser::host::{Serve, serve};
     use jev_pilot::browser::install::{self, Found, Installer, Layout, NOT_SET_UP, Status};
-    use jev_pilot::cli::{BrowserMode, BrowserTarget, ExtensionCommand, Invocation};
+    use jev_pilot::cli::{BrowserMode, BrowserTarget, ExtensionCommand, Invocation, RunRequest};
     use jev_pilot::peer::{Expected, Native};
     use std::path::{Path, PathBuf};
 
@@ -1095,7 +1097,7 @@ mod bridge {
             return true;
         }
         let browser = match invocation {
-            Invocation::Run { browser, .. }
+            Invocation::Run(RunRequest { browser, .. })
             | Invocation::Observe { browser, .. }
             | Invocation::Devices { browser } => browser.as_ref(),
             _ => None,

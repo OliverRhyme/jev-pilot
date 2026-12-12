@@ -17,31 +17,8 @@ use crate::judgment::Confidence;
 /// doing nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Invocation {
-    /// Pursue a goal on a device.
-    Run {
-        /// What to achieve, in plain words.
-        goal: Box<str>,
-        /// Which device, when more than one is attached.
-        device: Option<String>,
-        /// Claims that must hold on screen before success is accepted.
-        accept: Vec<String>,
-        /// How many steps before giving up.
-        steps: u32,
-        /// Below these confidences the run asks rather than acts.
-        floors: crate::act::Floors,
-        /// The application the goal is about, when the caller named one.
-        app: Option<Box<str>>,
-        /// Text to type, by the field it belongs in.
-        texts: Vec<(Box<str>, Box<str>)>,
-        /// The goal's steps, in the order the app asks for them.
-        plan: Vec<String>,
-        /// Keys to press in order on a keypad, one character each.
-        keys: Option<String>,
-        /// Where questions are written for another decider to answer.
-        desk: Option<std::path::PathBuf>,
-        /// The browser to drive instead of a device.
-        browser: Option<BrowserTarget>,
-    },
+    /// Pursue a goal on a device, or in a browser.
+    Run(RunRequest),
     /// Serve the Model Context Protocol over stdin and stdout.
     ///
     /// A subcommand rather than a second program: each tool call runs this
@@ -80,6 +57,76 @@ pub enum Invocation {
     Host,
     /// Keep, list or remove the secrets a run types by reference.
     Secret(SecretCommand),
+}
+
+/// Everything a run is asked to do before it starts: the goal, what it
+/// drives, and its options.
+///
+/// One value whoever describes the run, a person at a shell or the MCP
+/// server, and whoever carries it out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunRequest {
+    /// What to achieve, in plain words.
+    pub goal: Box<str>,
+    /// Which device, when more than one is attached.
+    pub device: Option<String>,
+    /// The browser to drive instead of a device.
+    pub browser: Option<BrowserTarget>,
+    /// The application the goal is about, when the caller named one.
+    pub app: Option<Box<str>>,
+    /// Claims that must hold on screen before success is accepted.
+    pub accept: Vec<String>,
+    /// Text to type, by the field it belongs in.
+    pub texts: Vec<(Box<str>, Box<str>)>,
+    /// The goal's steps, in the order the app asks for them.
+    pub plan: Vec<String>,
+    /// Keys to press in order on a keypad, one character each.
+    pub keys: Option<String>,
+    /// How many steps before giving up.
+    pub steps: u32,
+    /// The one confidence the caller gave, below which the run asks rather
+    /// than acts.
+    ///
+    /// Kept as given rather than as the [`Floors`](crate::act::Floors) it
+    /// means, because those are three numbers derived from it and the request
+    /// must be able to say what it was asked.
+    pub floor: Confidence,
+    /// Where questions are written for another decider to answer.
+    pub desk: Option<std::path::PathBuf>,
+}
+
+impl RunRequest {
+    /// A request for this goal with every default: [`DEFAULT_STEPS`] steps,
+    /// a floor of [`DEFAULT_FLOOR`], the one attached device, and nothing
+    /// else asked for.
+    #[must_use]
+    pub fn new(goal: impl Into<Box<str>>) -> Self {
+        Self {
+            goal: goal.into(),
+            device: None,
+            browser: None,
+            app: None,
+            accept: Vec::new(),
+            texts: Vec::new(),
+            plan: Vec::new(),
+            keys: None,
+            steps: DEFAULT_STEPS,
+            floor: default_floor(),
+            desk: None,
+        }
+    }
+
+    /// The confidence each kind of action needs, from the one floor given.
+    #[must_use]
+    pub fn floors(&self) -> crate::act::Floors {
+        floors_from(self.floor)
+    }
+}
+
+/// [`DEFAULT_FLOOR`] as a confidence.
+fn default_floor() -> Confidence {
+    // Checked at construction, so the default is known good.
+    Confidence::new(DEFAULT_FLOOR).unwrap_or(Confidence::ZERO)
 }
 
 /// What `jev-pilot secret` was asked to do.
@@ -357,8 +404,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut device = None;
     let mut accept = Vec::new();
     let mut steps = DEFAULT_STEPS;
-    // Checked at construction, so the default is known good.
-    let mut floor = Confidence::new(DEFAULT_FLOOR).unwrap_or(Confidence::ZERO);
+    let mut floor = default_floor();
     let mut desk = None;
     let mut app: Option<Box<str>> = None;
     let mut texts: Vec<(Box<str>, Box<str>)> = Vec::new();
@@ -419,19 +465,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     if !goal_after_dashes && !goal.trim().contains(char::is_whitespace) {
         return Err(CliError::NotACommand(goal));
     }
-    Ok(Invocation::Run {
-        floors: floors_from(floor),
+    Ok(Invocation::Run(RunRequest {
+        goal: goal.into_boxed_str(),
+        device,
+        browser,
         app,
+        accept,
         texts,
         plan,
         keys,
-        goal: goal.into_boxed_str(),
-        device,
-        accept,
         steps,
+        floor,
         desk,
-        browser,
-    })
+    }))
 }
 
 /// A command other than pursuing a goal, when the first word names one.
@@ -1012,8 +1058,7 @@ fn field_text(got: String) -> Result<(Box<str>, Box<str>), CliError> {
 fn floors_from(floor: Confidence) -> crate::act::Floors {
     use crate::act::{Consequence, Floors};
 
-    // Checked at construction, so the default is known good.
-    let default = Confidence::new(DEFAULT_FLOOR).unwrap_or(Confidence::ZERO);
+    let default = default_floor();
     let careful = if floor > default { floor } else { default };
     Floors::new(floor)
         .requiring_for(Consequence::Terminal, careful)
