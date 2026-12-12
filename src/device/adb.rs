@@ -6,7 +6,7 @@
 
 use crate::act::{Direction, Swipe, SystemAct};
 use crate::device::host::{Host, Machine};
-use crate::device::link::{self, HelperLink, Reader};
+use crate::device::link::{Delivered, HelperLink, Reader};
 use crate::snapshot::Point;
 use core::fmt;
 use core::time::Duration;
@@ -902,8 +902,8 @@ impl<H: Host> AdbDevice<H> {
         use crate::device::helper::{DEVICE_PORT, HelperInfo, Token};
         use crate::device::host::{Method, Request};
 
-        let base = link::tunnel_to(&self.host, &self.adb, DEVICE_PORT)?;
-        let ping = link::answered(
+        let base = crate::device::link::tunnel_to(&self.host, &self.adb, DEVICE_PORT)?;
+        let ping = crate::device::link::answered(
             &self.host,
             &Request {
                 method: Method::Get,
@@ -971,34 +971,9 @@ impl<H: Host> AdbDevice<H> {
         self.link.standing()
     }
 
-    /// Send a gesture to the helper over the tunnel.
-    ///
-    /// `Ok(true)` when it happened, `Ok(false)` when the app refused it, and an
-    /// error only when the helper itself could not be reached. Those are three
-    /// different things: a refusal says this gesture is unsupported on this
-    /// screen and says nothing about the reader.
-    fn post_action(
-        &self,
-        url: &str,
-        token: &str,
-        body: &str,
-    ) -> Result<bool, crate::device::helper::HelperFailure> {
-        use crate::device::host::{Method, Request};
-        let answered = link::answered(
-            &self.host,
-            &Request {
-                method: Method::Post,
-                url,
-                token: Some(token),
-                body: Some(body),
-            },
-        )?;
-        Ok(crate::device::helper::Action::was_performed(&answered))
-    }
-
     /// A helper failure where the device's own error is wanted.
     #[cfg(feature = "http")]
-    fn helper_failed(failure: &crate::device::helper::HelperFailure) -> AdbError {
+    fn helper_failed(failure: &crate::device::link::HelperFailure) -> AdbError {
         AdbError::Failed {
             args: "helper".into(),
             stderr: failure.to_string().into_boxed_str(),
@@ -1084,28 +1059,13 @@ impl<H: Host> super::Device for AdbDevice<H> {
         //
         // A failure here degrades the reader, like a failed read: the helper
         // is gone, and the rest of the run belongs on the shell path.
-        if self.link.gestures_go_to().is_some() {
+        // A gesture the helper does not carry out goes through the shell: one
+        // it has no form for, one the app refused, and every gesture after
+        // the helper is given up.
+        if self.link.standing().uses_helper() {
             let size = self.size()?;
-            if let Some(action) = crate::device::helper::Action::for_command(command, size)
-                && let Some((base, token)) = self.link.gestures_go_to()
-            {
-                let url = format!("{base}{}", crate::device::helper::ACTION_PATH);
-                // Another tool on the same device takes the session by pushing
-                // its own token; pushing ours again wins it back, as reads do.
-                let outcome = crate::device::helper::with_session_reclaimed(
-                    || self.post_action(&url, token.expose(), action.body()),
-                    || self.host.adb(&self.adb.push_token_args(token)).map(|_| ()),
-                );
-                match outcome {
-                    Ok(true) => return Ok(()),
-                    // Refused by the app, not by the helper. Flutter refuses
-                    // `ACTION_SET_TEXT` this way and the field stays empty,
-                    // while the same text typed through the shell into the
-                    // same focused field lands. The reader is left alone: it
-                    // is reading this screen perfectly well.
-                    Ok(false) => {}
-                    Err(why) => self.link.lose(format!("helper would not act: {why}")),
-                }
+            if self.link.act(&self.host, &self.adb, command, size) == Delivered::Done {
+                return Ok(());
             }
         }
 

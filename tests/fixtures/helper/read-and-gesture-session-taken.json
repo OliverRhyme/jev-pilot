@@ -1,0 +1,12 @@
+[
+  {"include": "attach"},
+  {"note": "another driver took the session before this read",
+   "ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "status": 401, "body": {"success": false, "error": "unauthorized", "token_set": true}},
+  {"push": "dev.jevpilot.helper"},
+  {"ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "body_file": "helper-home.xml"},
+  {"adb": "shell wm size", "out": "Physical size: 1080x2400\n"},
+  {"note": "and again before this gesture",
+   "ask": "POST :40001/action", "token": "dev.jevpilot.helper", "sent": {"cmd":"tap","x":540,"y":1200}, "status": 401, "body": {"success": false, "error": "unauthorized", "token_set": true}},
+  {"push": "dev.jevpilot.helper"},
+  {"ask": "POST :40001/action", "token": "dev.jevpilot.helper", "sent": {"cmd":"tap","x":540,"y":1200}, "body": {"success": true}}
+]

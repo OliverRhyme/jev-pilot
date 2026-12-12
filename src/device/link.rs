@@ -26,9 +26,10 @@
 //! rebinding service is given, the order the privileged reader is stopped
 //! in — can be played against a recorded conversation.
 
+use crate::device::Command;
 use crate::device::adb::{Adb, AdbError};
 use crate::device::helper::{
-    DEEP_PORT, DUMP_PATH, HelperFailure, HelperInfo, READER_PACKAGE, Token, with_session_reclaimed,
+    ACTION_PATH, Action, DEEP_PORT, DUMP_PATH, HelperInfo, READER_PACKAGE, Token,
 };
 use crate::device::host::{Host, Method, Request};
 use crate::snapshot::Snapshot;
@@ -225,6 +226,21 @@ struct DeepReader<Held> {
     held: Held,
 }
 
+/// What became of a gesture offered to the helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Delivered {
+    /// The helper carried it out.
+    Done,
+    /// The app refused it: the helper answered `success: false`. Says nothing
+    /// about the helper, which goes on reading; the gesture goes to the shell.
+    Refused,
+    /// Not the helper's to carry out: the run is not on the helper, the
+    /// gesture has no helper form, or the helper would not act and has been
+    /// given up. The gesture goes to the shell.
+    NotTheHelpers,
+}
+
 /// The run's way of reading an Android screen: the helper while it answers,
 /// the privileged reader for a screen withheld from it, `uiautomator dump`
 /// when neither is there.
@@ -269,16 +285,58 @@ impl<H: Host> HelperLink<H> {
         &self.reader
     }
 
-    /// Where a gesture goes, and the token it carries, while the helper is in
-    /// use.
-    pub(crate) fn gestures_go_to(&self) -> Option<(&str, &Token)> {
-        self.tunnel
-            .as_ref()
-            .map(|tunnel| (&*tunnel.base, &tunnel.session))
+    /// Offer a gesture to the helper.
+    ///
+    /// A gesture through the helper is dispatched in-process; through the
+    /// shell it spawns a process on the device, which measures at about
+    /// 220ms. Text goes to the field directly rather than through the IME's
+    /// key-character map, which silently drops everything outside ASCII.
+    ///
+    /// `size` is the display, for the gestures that carry a direction rather
+    /// than geometry. A helper that would not act is given up, like one that
+    /// would not read: the rest of the run belongs on the shell path.
+    pub fn act(&mut self, host: &H, adb: &Adb, command: &Command, size: (i32, i32)) -> Delivered {
+        let Some(tunnel) = &self.tunnel else {
+            return Delivered::NotTheHelpers;
+        };
+        let Some(action) = Action::for_command(command, size) else {
+            return Delivered::NotTheHelpers;
+        };
+        let url = format!("{}{ACTION_PATH}", tunnel.base);
+        // Another tool on the same device takes the session by pushing its
+        // own token; pushing ours again wins it back, as reads do.
+        let outcome = with_session_reclaimed(
+            || {
+                answered(
+                    host,
+                    &Request {
+                        method: Method::Post,
+                        url: &url,
+                        token: Some(tunnel.session.expose()),
+                        body: Some(action.body()),
+                    },
+                )
+                .map(|answer| Action::was_performed(&answer))
+            },
+            || host.adb(&adb.push_token_args(&tunnel.session)).map(|_| ()),
+        );
+        match outcome {
+            Ok(true) => Delivered::Done,
+            // Refused by the app, not by the helper. Flutter refuses
+            // `ACTION_SET_TEXT` this way and the field stays empty, while the
+            // same text typed through the shell into the same focused field
+            // lands. The reader is left alone: it is reading this screen
+            // perfectly well.
+            Ok(false) => Delivered::Refused,
+            Err(why) => {
+                self.lose(format!("helper would not act: {why}"));
+                Delivered::NotTheHelpers
+            }
+        }
     }
 
-    /// The helper would not act: give it up for the rest of the run.
-    pub(crate) fn lose(&mut self, why: impl Into<Box<str>>) {
+    /// Give the helper up for the rest of the run.
+    fn lose(&mut self, why: impl Into<Box<str>>) {
         self.reader.degrade(why);
         self.tunnel = None;
     }
@@ -439,6 +497,81 @@ impl<H: Host> HelperLink<H> {
                 None
             }
         }
+    }
+}
+
+/// Why the helper did not do what it was asked.
+///
+/// Told apart by what the helper answered, not by the words of an error: a
+/// refused token is a 401, and a failure whose prose happens to contain the
+/// number (a port, say) is not one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum HelperFailure {
+    /// The helper answered 401: it holds another driver's token, or none.
+    ///
+    /// The helper keeps one token and the last push wins, so a second tool
+    /// looking at the same device takes the first one's session away. That is
+    /// recoverable by pushing again, and is not the helper being gone —
+    /// treating it as a loss drops a run onto the 2.5s path for nothing.
+    RefusedToken,
+    /// The token was refused, and pushing it again did not win the session
+    /// back. Says why, and what to do about it.
+    SessionLost(Box<str>),
+    /// The helper did not answer, or answered with a failure of its own.
+    Lost(Box<str>),
+}
+
+impl core::fmt::Display for HelperFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::RefusedToken => f.write_str("the helper refused this run's token (http 401)"),
+            Self::SessionLost(why) | Self::Lost(why) => f.write_str(why),
+        }
+    }
+}
+
+/// Do something the helper must authorise, pushing this run's token again
+/// once if the helper has stopped accepting it.
+///
+/// The helper keeps one token and the last push wins, so another run or
+/// server using the same device takes this run's session away, and the next
+/// request is refused with a 401. Pushing again wins it back. Reads have done
+/// this all along; gestures did not, and a single refused gesture put the rest
+/// of the run on the shell path.
+///
+/// Once, not in a loop: a token refused straight after it was pushed means
+/// something else is pushing its own just as eagerly, and two programs
+/// trading the session back and forth would both crawl. The reason returned
+/// then says what is going on and how to end it.
+///
+/// Fails with [`HelperFailure::Lost`] as it came when the request failed for
+/// anything but a refused token, and with [`HelperFailure::SessionLost`] when
+/// no token could be pushed or the token was refused again after pushing.
+fn with_session_reclaimed<T, E: core::fmt::Display>(
+    mut attempt: impl FnMut() -> Result<T, HelperFailure>,
+    mut push: impl FnMut() -> Result<(), E>,
+) -> Result<T, HelperFailure> {
+    match attempt() {
+        Err(HelperFailure::RefusedToken) => {}
+        done => return done,
+    }
+    if let Err(error) = push() {
+        return Err(HelperFailure::SessionLost(
+            format!(
+                "the helper refused this run's token (http 401), and a fresh one could not \
+                 be pushed: {error}"
+            )
+            .into_boxed_str(),
+        ));
+    }
+    match attempt() {
+        Err(HelperFailure::RefusedToken) => Err(HelperFailure::SessionLost(
+            "the helper refused this run's token again straight after it was pushed \
+             (http 401): another jev-pilot run or MCP server is driving this device and \
+             pushing its own; stop the other one, then start this run again"
+                .into(),
+        )),
+        done => done,
     }
 }
 

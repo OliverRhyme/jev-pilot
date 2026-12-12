@@ -7,8 +7,18 @@
 mod conversation;
 
 use conversation::{Conversation, SERIAL};
+use jev_pilot::device::Command;
 use jev_pilot::device::Device as _;
 use jev_pilot::device::adb::AdbDevice;
+use jev_pilot::snapshot::Point;
+
+const AT: Point = Point { x: 540, y: 1200 };
+
+fn attached(conversation: &Conversation) -> AdbDevice<Conversation> {
+    AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers")
+}
 
 /// A device with no helper asked for reads through `uiautomator dump`, and
 /// asks adb for nothing else.
@@ -368,6 +378,117 @@ fn a_privileged_reader_that_never_answers_is_stopped_before_the_cli_reads() {
 
     assert!(screen.worth_acting_on());
     assert_eq!(phone.reader().borrowed(), 1);
+    drop(phone);
+    conversation.finished();
+}
+
+/// Another tool pushing its own token makes the helper refuse ours, and the
+/// next gesture hears it as a 401. Reads already pushed the token again and
+/// carried on; gestures gave the helper up for the rest of the run, so every
+/// action after that went through the shell. Seen on a Pixel 8 Pro with a
+/// command-line run and an MCP server's runs on the same device.
+#[test]
+fn a_refused_token_is_pushed_again_and_the_gesture_retried() {
+    let conversation = Conversation::load("gesture-session-won-back");
+    let mut phone = attached(&conversation);
+
+    phone.perform(&Command::Tap(AT)).expect("the tap lands");
+
+    assert!(phone.reader().uses_helper());
+    drop(phone);
+    conversation.finished();
+}
+
+/// The same session taken twice, once before a read and once before a
+/// gesture, is won back for each with exactly one push.
+#[test]
+fn a_token_taken_between_a_read_and_a_gesture_is_won_back_for_both() {
+    let conversation = Conversation::load("read-and-gesture-session-taken");
+    let mut phone = attached(&conversation);
+
+    phone.observe().expect("the helper reads the screen");
+    phone.perform(&Command::Tap(AT)).expect("the tap lands");
+
+    assert!(phone.reader().uses_helper(), "{:?}", phone.reader().why());
+    drop(phone);
+    conversation.finished();
+}
+
+/// A helper that is unwell is not one that forgot us: pushing a token does
+/// nothing for it. The helper is given up and the gesture goes through the
+/// shell.
+#[test]
+fn a_failure_that_is_not_a_refused_token_pushes_nothing() {
+    let conversation = Conversation::load("gesture-helper-gone");
+    let mut phone = attached(&conversation);
+
+    phone.perform(&Command::Tap(AT)).expect("the shell taps");
+
+    assert!(!phone.reader().uses_helper());
+    assert!(
+        phone
+            .reader()
+            .why()
+            .is_some_and(|why| why.contains("Peer disconnected")),
+        "{:?}",
+        phone.reader().why()
+    );
+    drop(phone);
+    conversation.finished();
+}
+
+/// Retried once, not for ever: when the token is refused again straight after
+/// it was pushed, something else is pushing its own as fast as this run does.
+/// The reason says so, and says what to do about it.
+#[test]
+fn a_token_refused_twice_says_how_to_recover() {
+    let conversation = Conversation::load("gesture-session-contested");
+    let mut phone = attached(&conversation);
+
+    phone.perform(&Command::Tap(AT)).expect("the shell taps");
+
+    let why = phone.reader().why().expect("a reason");
+    assert!(why.contains("401"), "{why}");
+    assert!(why.contains("another jev-pilot run"), "{why}");
+    assert!(why.contains("stop"), "{why}");
+    drop(phone);
+    conversation.finished();
+}
+
+/// A token that could not be pushed at all is a different failure, and the
+/// reason names it rather than the 401 that led to it.
+#[test]
+fn a_token_that_cannot_be_pushed_says_so() {
+    let conversation = Conversation::load("gesture-token-not-pushed");
+    let mut phone = attached(&conversation);
+
+    phone.perform(&Command::Tap(AT)).expect("the shell taps");
+
+    let why = phone.reader().why().expect("a reason");
+    assert!(why.contains("device offline"), "{why}");
+    drop(phone);
+    conversation.finished();
+}
+
+/// The helper answers 200 with `success: false` for a gesture the app refused,
+/// which says nothing about the helper. Measured on a Flutter form:
+/// `ACTION_SET_TEXT` returns false and the field stays empty, while typing
+/// into the same focused field through the shell fills it. So the field is
+/// focused, the helper is asked, and on its refusal the field is cleared and
+/// the text typed through the shell — and the helper is kept for reading.
+#[test]
+fn text_the_app_refuses_from_the_helper_is_typed_through_the_shell() {
+    let conversation = Conversation::load("text-refused-by-the-app");
+    let mut phone = attached(&conversation);
+
+    phone
+        .perform(&Command::TypeText {
+            at: AT,
+            text: "hello".into(),
+        })
+        .expect("the shell types it");
+
+    assert!(phone.reader().uses_helper());
     drop(phone);
     conversation.finished();
 }
