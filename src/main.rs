@@ -184,35 +184,10 @@ fn run() -> Result<(), Box<dyn core::error::Error>> {
         } => web::observe(&browser),
         Invocation::Helper { device, install } => manage_helper(device.as_deref(), install),
         Invocation::Secret(command) => secrets::command(command),
-        Invocation::Run {
-            goal,
-            device,
-            accept,
-            steps,
-            floors,
-            app,
-            texts,
-            plan,
-            keys,
-            desk,
-            browser,
-        } => {
-            let plan = Plan {
-                goal,
-                accept,
-                steps,
-                floors,
-                app,
-                texts,
-                then: plan,
-                keys,
-                desk_dir: desk,
-            };
-            match browser {
-                Some(browser) => web::pursue(&browser, plan),
-                None => pursue(device.as_deref(), plan),
-            }
-        }
+        Invocation::Run(request) => match request.browser.clone() {
+            Some(browser) => web::pursue(&browser, request),
+            None => pursue(request),
+        },
     }
 }
 
@@ -368,33 +343,16 @@ device. It answers only on loopback, only to a caller holding a token this
 host generates per run, and it sends nothing anywhere. The source is in
 `helper/` and it is built from that source, not downloaded.";
 
-/// Everything a run needs beyond the device it is pointed at.
-///
-/// One value rather than eight arguments: they arrive together from the
-/// command line and travel together to the loop, and a list this long is read
-/// by position, which is how the wrong two get swapped.
-struct Plan {
-    goal: Box<str>,
-    accept: Vec<String>,
-    steps: u32,
-    floors: jev_pilot::act::Floors,
-    app: Option<Box<str>>,
-    texts: Vec<(Box<str>, Box<str>)>,
-    then: Vec<String>,
-    keys: Option<String>,
-    desk_dir: Option<PathBuf>,
-}
-
-fn pursue(named: Option<&str>, plan: Plan) -> Result<(), Box<dyn core::error::Error>> {
+fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
     // Read before the device is touched, so a missing key costs nothing.
     let key = ApiKey::from_env()?;
-    let device = AdbDevice::new(choose_device(named)?).with_helper()?;
+    let device = AdbDevice::new(choose_device(request.device.as_deref())?).with_helper()?;
     println!("device : {}", device.serial());
     match device.reader().why() {
         None => println!("screens: accessibility helper"),
         Some(why) => println!("screens: uiautomator CLI ({why})"),
     }
-    drive(device, &Android, key, plan, &[], |device| {
+    drive(device, &Android, key, request, &[], |device| {
         // Said at the end as well as the start: a run can lose the helper
         // part way through, and the reason is the only account of why it
         // went slow.
@@ -453,7 +411,7 @@ fn drive<D>(
     device: D,
     platform: &dyn Platform,
     key: ApiKey,
-    plan: Plan,
+    request: cli::RunRequest,
     urls: &[Box<str>],
     after: impl FnOnce(&D),
 ) -> Result<(), Box<dyn core::error::Error>>
@@ -461,17 +419,18 @@ where
     D: jev_pilot::device::Device,
     D::Error: 'static,
 {
-    let Plan {
+    let floors = request.floors();
+    let cli::RunRequest {
         goal,
         accept,
         steps,
-        floors,
         app,
         texts,
-        then: steps_in_order,
+        plan: steps_in_order,
         keys,
-        desk_dir,
-    } = plan;
+        desk: desk_dir,
+        ..
+    } = request;
     let goal = &*goal;
     let dir = desk_dir.unwrap_or_else(|| std::env::temp_dir().join("jev-pilot-desk"));
     let supplied: Vec<Box<str>> = texts.iter().map(|(field, _)| field.clone()).collect();
@@ -599,7 +558,7 @@ fn report(step: &jev_pilot::pilot::StepReport<'_>) {
 /// device a run drives it through.
 #[cfg(feature = "browser")]
 mod web {
-    use super::{Plan, drive, print_screen};
+    use super::{drive, print_screen};
     use jev_pilot::browser::device::BrowserDevice;
     use jev_pilot::browser::discover::{
         ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, read_active_port,
@@ -608,7 +567,7 @@ mod web {
     use jev_pilot::browser::engine::{BrowserCommand, BrowserEngine as _, CdpEngine};
     use jev_pilot::browser::launch::{Fresh, Interrupted, LaunchError, find_chrome};
     use jev_pilot::browser::transport::{Connection, Socket, Wire, WireError};
-    use jev_pilot::cli::{BrowserMode, BrowserTarget};
+    use jev_pilot::cli::{BrowserMode, BrowserTarget, RunRequest};
     use jev_pilot::credential::ApiKey;
     use jev_pilot::device::{Command, Device};
     use jev_pilot::platform::browser::Browser;
@@ -998,11 +957,11 @@ mod web {
     }
 
     /// A run in a browser.
-    pub fn pursue(target: &BrowserTarget, plan: Plan) -> Result<(), Error> {
+    pub fn pursue(target: &BrowserTarget, request: RunRequest) -> Result<(), Error> {
         // Read before Chrome is asked, so a missing key costs the owner no
         // click.
         let key = ApiKey::from_env()?;
-        let mut session = session(target, Some(&plan.goal))?;
+        let mut session = session(target, Some(&request.goal))?;
         println!(
             "browser: {}",
             match &target.mode {
@@ -1020,7 +979,7 @@ mod web {
             session,
             &platform_for(target),
             key,
-            plan,
+            request,
             &target.urls,
             |_| {},
         )
@@ -1030,8 +989,7 @@ mod web {
 /// Without the `browser` feature, every browser command says how to get one.
 #[cfg(not(feature = "browser"))]
 mod web {
-    use super::Plan;
-    use jev_pilot::cli::BrowserTarget;
+    use jev_pilot::cli::{BrowserTarget, RunRequest};
 
     const REBUILD: &str =
         "this build cannot drive a browser; rebuild with `cargo install --features browser`";
@@ -1044,7 +1002,7 @@ mod web {
         Err(REBUILD.into())
     }
 
-    pub fn pursue(_: &BrowserTarget, _: Plan) -> Result<(), Box<dyn core::error::Error>> {
+    pub fn pursue(_: &BrowserTarget, _: RunRequest) -> Result<(), Box<dyn core::error::Error>> {
         Err(REBUILD.into())
     }
 }
@@ -1057,7 +1015,7 @@ mod bridge {
     use jev_pilot::browser::host::channel::{Place, connect_run, host_answers};
     use jev_pilot::browser::host::{Serve, serve};
     use jev_pilot::browser::install::{self, Found, Installer, Layout, NOT_SET_UP, Status};
-    use jev_pilot::cli::{BrowserMode, BrowserTarget, ExtensionCommand, Invocation};
+    use jev_pilot::cli::{BrowserMode, BrowserTarget, ExtensionCommand, Invocation, RunRequest};
     use jev_pilot::peer::{Expected, Native};
     use std::path::{Path, PathBuf};
 
@@ -1095,7 +1053,7 @@ mod bridge {
             return true;
         }
         let browser = match invocation {
-            Invocation::Run { browser, .. }
+            Invocation::Run(RunRequest { browser, .. })
             | Invocation::Observe { browser, .. }
             | Invocation::Devices { browser } => browser.as_ref(),
             _ => None,

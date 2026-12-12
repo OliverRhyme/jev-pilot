@@ -184,8 +184,10 @@ screen, and the loop does not know which it is driving.
   one that exits without writing one is reported over with the end of its `run.log` (the
   child's output, which the server alone names).
   A finished run stays known to `run_status` until the next run on its target starts or it is
-  stopped. `start_run` reads its command line with `cli::parse` first, so what the run would
-  refuse is refused before anything starts. The server does not use sampling (see the README for why).
+  stopped. `start_run` turns its arguments into a checked `RunRequest` (`StartArgs::request`), so
+  what the run would refuse is refused before anything starts, and the server sets the desk and runs
+  `request.to_args()`; the looks build their `Invocation` the same way. Forcing `--sites-only` and a
+  look's 40s wait for Allow are MCP's own policy, set on the `BrowserFlags`. The server does not use sampling (see the README for why).
 - **`secret`**: secret references. `secret:<name>` wherever words are typed (`--text`, `--keys`,
   an answer's text) is looked up when typed, through the `Resolve` seam: the `Store` (the macOS
   Keychain behind the `keychain` feature; `MemoryStore` in tests) first, then a provider command
@@ -197,7 +199,14 @@ screen, and the loop does not know which it is driving.
   the model never sees them. The real-Keychain test is `#[ignore]`d: `cargo test --all-features
   --test secret -- --ignored`.
 - **`cli`**: a hand-written argument parser (no clap). Parsing is kept separate from execution so
-  it can be tested. The browser flags parse into an optional `BrowserTarget` on `Run`, `Observe`
+  it can be tested. A run is one `RunRequest` (`Invocation::Run(RunRequest)`), and it carries the one
+  `floor` given, with `floors()` derived from it. The writer sits beside the parser:
+  `RunRequest::to_args` and `Invocation::to_args` (a run, `observe`, `devices`, `helper`; `None` for the
+  rest) obey `parse(r.to_args()) == Run(r)`, which `tests/request.rs` checks over every field, and
+  `checked()` holds a value built elsewhere to it by parsing its own line. A new run option goes in
+  `RunRequest`, `parse` and `to_args` together, and in that test's table. `BrowserFlags` is the
+  browser flags' raw form, public so that another program fills it in and `target()` applies the
+  mode rules. The browser flags parse into an optional `BrowserTarget` on `Run`, `Observe`
   and `Devices`; `main.rs` connects once (attach mode raises Chrome's prompt on every handshake,
   so it never probes or retries), checks the endpoint is Chrome, and runs the same loop. The
   `extension` subcommand (`install`, `status`, `uninstall`, `log`, `policy sites
