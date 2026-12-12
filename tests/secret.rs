@@ -428,7 +428,7 @@ fn a_secret_is_typed_into_a_password_field_and_said_only_by_its_name() {
     ]);
     let reports = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&reports);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
         .watching(move |step: &StepReport<'_>| kept.borrow_mut().push(report_text(step)))
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
@@ -448,7 +448,7 @@ fn a_secret_is_never_typed_into_a_field_not_marked_as_a_password() {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&asked);
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A1"), 0.02)]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
         .escalating_to(move |impasse: &Impasse<'_>| {
             heard.borrow_mut().push(impasse.because.to_string());
@@ -490,7 +490,7 @@ fn an_escaped_literal_is_typed_without_its_extra_colon() {
         answer("type_text", None, Some("A1"), 0.02),
         answer("done", None, None, 0.97),
     ]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret::agent")));
 
     pilot.pursue("log in").expect("the run completes");
@@ -501,7 +501,7 @@ fn an_escaped_literal_is_typed_without_its_extra_colon() {
 #[test]
 fn a_missing_secret_stops_the_run_naming_the_reference() {
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A2"), 0.02)]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .resolving_secrets(resolver_with(MemoryStore::default(), &[]))
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:dbp/x/pw")));
 
@@ -514,7 +514,7 @@ fn a_missing_secret_stops_the_run_naming_the_reference() {
 #[test]
 fn a_run_with_no_secret_store_says_so_rather_than_typing_the_reference() {
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A2"), 0.02)]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
 
     let error = pilot.pursue("log in").expect_err("the run stops");
@@ -533,7 +533,7 @@ fn a_device_failing_to_type_a_secret_does_not_repeat_it() {
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A2"), 0.02)]);
     let mut device = Login::new(vec![false, true, false]);
     device.breaks = true;
-    let mut pilot = Pilot::new(device, judge, &Android)
+    let mut pilot = Pilot::new(device, judge)
         .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
 
@@ -598,7 +598,6 @@ fn a_field_left_holding_more_than_the_secret_stops_the_run() {
             shows: VALUE.chars().count() + 3,
         },
         judge,
-        &Android,
     )
     .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
     .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
@@ -616,7 +615,6 @@ fn a_field_left_holding_more_than_the_secret_stops_the_run() {
             shows: VALUE.chars().count(),
         },
         judge,
-        &Android,
     )
     .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
     .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
@@ -691,7 +689,7 @@ fn a_secret_pin_is_pressed_by_code_and_never_shown() {
     ]);
     let reports = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&reports);
-    let mut pilot = Pilot::new(Pad::default(), judge, &Android)
+    let mut pilot = Pilot::new(Pad::default(), judge)
         .entering_keys("secret:dbp/pin")
         .resolving_secrets(resolver_with(store_with("dbp/pin", pin), &[]))
         .watching(move |step: &StepReport<'_>| kept.borrow_mut().push(report_text(step)));
@@ -721,7 +719,7 @@ fn a_secret_pin_is_pressed_by_code_and_never_shown() {
 #[test]
 fn a_secret_pin_that_cannot_be_found_stops_the_run_on_the_pad() {
     let (judge, _) = scripted(vec![answer("tap", Some("A1"), None, 0.02)]);
-    let mut pilot = Pilot::new(Pad::default(), judge, &Android)
+    let mut pilot = Pilot::new(Pad::default(), judge)
         .entering_keys("secret:dbp/pin")
         .resolving_secrets(resolver_with(MemoryStore::default(), &[]));
 
@@ -893,7 +891,7 @@ fn a_one_time_code_from_a_provider_is_typed_into_the_box_for_it() {
     ]);
     let reports = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&reports);
-    let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge, &Android)
+    let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge)
         .resolving_secrets(resolver_with(
             MemoryStore::default(),
             &[("dbp/ana/sms-code", sh("printf 482913"))],
@@ -916,7 +914,7 @@ fn a_one_time_code_from_a_provider_is_typed_into_the_box_for_it() {
 fn a_one_time_code_is_refused_for_a_name_or_a_mobile_number() {
     for field in ["A2", "A3", "A4", "A5"] {
         let (judge, _) = scripted(vec![answer("type_text", None, Some(field), 0.02)]);
-        let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge, &Android)
+        let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge)
             .resolving_secrets(resolver_with(
                 MemoryStore::default(),
                 &[("dbp/ana/sms-code", sh("printf 482913"))],

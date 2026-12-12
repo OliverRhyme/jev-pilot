@@ -264,7 +264,7 @@ That different judge is the `Escalate` trait — where a System Two model, or a
 person, belongs:
 
 ```rust
-let mut pilot = Pilot::new(device, judge, &Android)
+let mut pilot = Pilot::new(device, judge)
     .requiring(Confidence::new(0.6).unwrap())
     .escalating_to(|impasse: &Impasse<'_>| {
         // impasse.rows, impasse.operations, impasse.because, impasse.previous
@@ -444,7 +444,7 @@ A verdict of success can be refused by acceptance criteria — specific claims
 that must hold before the run is allowed to report success:
 
 ```rust
-let mut pilot = Pilot::new(device, judge, &Android)
+let mut pilot = Pilot::new(device, judge)
     .confirming([
         "A video is currently playing",
         "The thing playing is a full-length video rather than a Short",

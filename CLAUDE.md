@@ -101,7 +101,11 @@ screen, and the loop does not know which it is driving.
   reads a `PageRead` with `Browser::snapshot_from` (a browser fixture is a `PageRead` in JSON,
   deserialised by the test). The Android reader is verified on a Pixel 8 Pro. The iOS reader has
   never run on hardware, and its fixture was written by hand.
-- **`device`**: `Device` turns an `Act` into a `Command`. The `Device::Command` enum is
+- **`device`**: `Device` turns an `Act` into a `Command`. It also answers for its platform:
+  `Device::platform()` is required (not defaulted, so a wrapping adapter such as `Session` must
+  pass it on), and `Pilot::new(device, judge)` takes the operations and the platform's name from
+  it, so a device and another platform's gestures cannot be paired. `Catalog::for_screen` still
+  takes a platform explicitly, so tests can pair a screen with any platform. The `Device::Command` enum is
   deliberately *not* `#[non_exhaustive]`, so a new gesture must be handled by every adapter. The
   browser-only commands `Press`/`Fill` (a point plus the engine's opaque node key), `Navigate`,
   `SwitchTab` and `Dialog` are answered with an `Unsupported` error by the phone adapters.

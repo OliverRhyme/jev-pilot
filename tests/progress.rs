@@ -79,7 +79,6 @@ fn reaching_the_top_level_finishes_the_run() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted(RefCell::new(vec![turn("tap", 1.9)])),
-        &Android,
     );
 
     assert_eq!(
@@ -92,8 +91,7 @@ fn reaching_the_top_level_finishes_the_run() {
 #[test]
 fn being_under_way_is_not_being_finished() {
     let turns = vec![turn("back", 1.0), turn("back", 1.0), turn("back", 1.0)];
-    let mut pilot =
-        Pilot::new(Fake::default(), Scripted(RefCell::new(turns)), &Android).limited_to(2);
+    let mut pilot = Pilot::new(Fake::default(), Scripted(RefCell::new(turns))).limited_to(2);
 
     assert_eq!(
         pilot.pursue("Open Storage").expect("completes"),
@@ -130,15 +128,11 @@ fn the_progress_question_is_a_score_with_ordered_levels() {
 fn a_step_is_reported_with_what_the_screen_said_and_which_app_it_was() {
     let seen = std::cell::RefCell::new(Vec::new());
     {
-        let mut pilot = Pilot::new(
-            PinPad,
-            Scripted(RefCell::new(vec![turn("done", 1.9)])),
-            &Android,
-        )
-        .watching(|report: &StepReport<'_>| {
-            seen.borrow_mut()
-                .push((report.app.map(str::to_owned), report.says.clone()));
-        });
+        let mut pilot = Pilot::new(PinPad, Scripted(RefCell::new(vec![turn("done", 1.9)])))
+            .watching(|report: &StepReport<'_>| {
+                seen.borrow_mut()
+                    .push((report.app.map(str::to_owned), report.says.clone()));
+            });
         pilot.pursue("enter the PIN").expect("the run completes");
     }
 
@@ -178,14 +172,10 @@ impl Device for PinPad {
 fn a_step_is_reported_with_how_long_its_parts_took() {
     let seen = std::cell::RefCell::new(Vec::new());
     {
-        let mut pilot = Pilot::new(
-            PinPad,
-            Scripted(RefCell::new(vec![turn("done", 1.9)])),
-            &Android,
-        )
-        .watching(|report: &StepReport<'_>| {
-            seen.borrow_mut().push((report.read_ms, report.step_ms));
-        });
+        let mut pilot = Pilot::new(PinPad, Scripted(RefCell::new(vec![turn("done", 1.9)])))
+            .watching(|report: &StepReport<'_>| {
+                seen.borrow_mut().push((report.read_ms, report.step_ms));
+            });
         pilot.pursue("enter the PIN").expect("the run completes");
     }
 
@@ -208,7 +198,6 @@ fn time_spent_waiting_for_an_answer_is_reported_apart_from_the_work() {
         let mut pilot = Pilot::new(
             PinPad,
             Scripted(RefCell::new(vec![turn("tap", 0.2), turn("done", 1.9)])),
-            &Android,
         )
         .writing_with(|_: &jev_pilot::pilot::Writing<'_>| -> Result<Box<str>, Infallible> {
             Ok("unused".into())
@@ -244,15 +233,11 @@ fn time_spent_waiting_for_an_answer_is_reported_apart_from_the_work() {
 fn a_slow_judgement_is_reported_as_a_slow_judgement() {
     let seen = std::cell::RefCell::new(Vec::new());
     {
-        let mut pilot = Pilot::new(
-            PinPad,
-            Dawdling(RefCell::new(vec![turn("done", 1.9)])),
-            &Android,
-        )
-        .watching(|report: &StepReport<'_>| {
-            seen.borrow_mut()
-                .push((report.judged_ms, report.settled_ms, report.step_ms));
-        });
+        let mut pilot = Pilot::new(PinPad, Dawdling(RefCell::new(vec![turn("done", 1.9)])))
+            .watching(|report: &StepReport<'_>| {
+                seen.borrow_mut()
+                    .push((report.judged_ms, report.settled_ms, report.step_ms));
+            });
         pilot.pursue("enter the PIN").expect("the run completes");
     }
 
@@ -272,7 +257,6 @@ fn time_spent_settling_after_an_act_is_reported_as_the_settle() {
         let mut pilot = Pilot::new(
             PinPad,
             Scripted(RefCell::new(vec![turn("scroll_down", 0.2); 4])),
-            &Android,
         )
         .watching(|report: &StepReport<'_>| {
             seen.borrow_mut()

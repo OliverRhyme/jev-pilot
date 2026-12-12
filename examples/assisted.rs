@@ -17,7 +17,6 @@ use jev_pilot::{
     device::adb::AdbDevice,
     judgment::Confidence,
     pilot::{Impasse, Pilot, Resolution, Writing},
-    platform::Android,
 };
 use std::convert::Infallible;
 
@@ -65,7 +64,7 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let device = AdbDevice::new(serial).with_helper()?;
 
     let words = text.clone();
-    let mut pilot = Pilot::new(device, SystemOne::new(ApiKey::from_env()?), &Android)
+    let mut pilot = Pilot::new(device, SystemOne::new(ApiKey::from_env()?))
         .requiring(Confidence::new(0.6).ok_or("floor must be a probability")?)
         .limited_to(12)
         .writing_with(move |request: &Writing<'_>| {

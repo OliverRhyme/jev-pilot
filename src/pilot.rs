@@ -560,7 +560,6 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     judge: J,
     escalation: X,
     composer: C,
-    platform: &'p dyn Platform,
     floors: Floors,
     limit: u32,
     certainty: f64,
@@ -609,7 +608,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             judge: self.judge,
             escalation,
             composer: self.composer,
-            platform: self.platform,
             floors: self.floors,
             limit: self.limit,
             certainty: self.certainty,
@@ -641,7 +639,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             judge: self.judge,
             escalation: self.escalation,
             composer,
-            platform: self.platform,
             floors: self.floors,
             limit: self.limit,
             certainty: self.certainty,
@@ -662,15 +659,17 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     }
 }
 
-impl<'p, D: Device, J: Judge> Pilot<'p, D, J, Halt, Mute> {
+impl<D: Device, J: Judge> Pilot<'_, D, J, Halt, Mute> {
     /// Pair a device with something that can judge what to do next.
-    pub fn new(device: D, judge: J, platform: &'p dyn Platform) -> Self {
+    ///
+    /// What the run may offer comes from the device's own platform, so the
+    /// two cannot be mismatched here.
+    pub fn new(device: D, judge: J) -> Self {
         Self {
             device,
             judge,
             escalation: Halt,
             composer: Mute,
-            platform,
             floors: Floors::new(Confidence::ZERO),
             limit: Self::STEP_LIMIT,
             certainty: Self::CERTAINTY,
@@ -691,7 +690,7 @@ impl<'p, D: Device, J: Judge> Pilot<'p, D, J, Halt, Mute> {
     }
 }
 
-impl<D: fmt::Debug, J: fmt::Debug, X: fmt::Debug, C: fmt::Debug> fmt::Debug
+impl<D: Device + fmt::Debug, J: fmt::Debug, X: fmt::Debug, C: fmt::Debug> fmt::Debug
     for Pilot<'_, D, J, X, C>
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -700,7 +699,7 @@ impl<D: fmt::Debug, J: fmt::Debug, X: fmt::Debug, C: fmt::Debug> fmt::Debug
             .field("judge", &self.judge)
             .field("escalation", &self.escalation)
             .field("composer", &self.composer)
-            .field("platform", &self.platform.name())
+            .field("platform", &self.device.platform().name())
             .field("floors", &self.floors)
             .field("limit", &self.limit)
             .field("certainty", &self.certainty)
@@ -1449,7 +1448,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 origin = Some(app.into());
             }
-            let mut catalog = Catalog::for_screen(&snapshot, self.platform)
+            let mut catalog = Catalog::for_screen(&snapshot, self.device.platform())
                 .returning_to(origin.as_deref())
                 .navigating_to(&self.destinations);
             if self.types {
@@ -1534,7 +1533,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .evaluate(
                     describe(
                         &catalog,
-                        self.platform,
+                        self.device.platform(),
                         &Standing {
                             previous: previous.as_deref(),
                             app: snapshot.app(),

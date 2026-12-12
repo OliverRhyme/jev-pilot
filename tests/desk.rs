@@ -202,14 +202,10 @@ fn words_given_with_an_answer_are_the_words_typed() {
         });
         let desk = Rc::new(desk);
         let (choosing, writing) = (Rc::clone(&desk), Rc::clone(&desk));
-        let mut pilot = Pilot::new(
-            Form(Vec::new()),
-            Unsure(std::cell::Cell::new(false)),
-            &Android,
-        )
-        .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid"))
-        .escalating_to(move |impasse: &Impasse<'_>| choosing.choose(impasse))
-        .writing_with(move |request: &Writing<'_>| writing.compose(request));
+        let mut pilot = Pilot::new(Form(Vec::new()), Unsure(std::cell::Cell::new(false)))
+            .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid"))
+            .escalating_to(move |impasse: &Impasse<'_>| choosing.choose(impasse))
+            .writing_with(move |request: &Writing<'_>| writing.compose(request));
         let _ = pilot.pursue("Send 50");
         let typed = pilot.device().0.iter().find_map(|command| match command {
             Command::TypeText { text, .. } => Some(text.to_string()),
@@ -443,7 +439,7 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     .expect("a desk");
     let desk = Rc::new(desk);
     let writing = Rc::clone(&desk);
-    let mut pilot = Pilot::new(Page(Vec::new()), Accepts(std::cell::Cell::new(false)), &Web)
+    let mut pilot = Pilot::new(Page(Vec::new()), Accepts(std::cell::Cell::new(false)))
         .writing_with(move |request: &Writing<'_>| writing.compose(request));
 
     pilot.pursue("Name the draft").expect("the run completes");

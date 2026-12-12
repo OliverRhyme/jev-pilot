@@ -63,12 +63,8 @@ fn floor() -> Confidence {
 /// decision the caller never asked for.
 #[test]
 fn without_an_escalation_policy_an_impasse_ends_the_run() {
-    let mut pilot = Pilot::new(
-        Fake::default(),
-        Scripted(RefCell::new(vec![unsure(); 30])),
-        &Android,
-    )
-    .requiring(floor());
+    let mut pilot =
+        Pilot::new(Fake::default(), Scripted(RefCell::new(vec![unsure(); 30]))).requiring(floor());
 
     let ending = pilot
         .pursue("Silence notifications")
@@ -97,7 +93,6 @@ fn an_escalation_may_choose_from_the_same_options_jev_had() {
                 "is_error_screen": { "type": "noul", "noul": 0.01 },
             }),
         ])),
-        &Android,
     )
     .requiring(floor())
     .escalating_to(
@@ -128,13 +123,11 @@ fn an_escalation_may_choose_from_the_same_options_jev_had() {
 /// consulted. A person asked "what now?" is allowed to say "give up".
 #[test]
 fn an_escalation_may_decline_and_stop_the_run() {
-    let mut pilot = Pilot::new(
-        Fake::default(),
-        Scripted(RefCell::new(vec![unsure(); 30])),
-        &Android,
-    )
-    .requiring(floor())
-    .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> { Ok(Resolution::Stop) });
+    let mut pilot = Pilot::new(Fake::default(), Scripted(RefCell::new(vec![unsure(); 30])))
+        .requiring(floor())
+        .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            Ok(Resolution::Stop)
+        });
 
     let ending = pilot
         .pursue("Silence notifications")
@@ -147,13 +140,9 @@ fn an_escalation_may_decline_and_stop_the_run() {
 /// The explicit do-nothing policy, for a caller who wants the default named.
 #[test]
 fn halt_is_the_default_policy_written_out() {
-    let mut pilot = Pilot::new(
-        Fake::default(),
-        Scripted(RefCell::new(vec![unsure(); 30])),
-        &Android,
-    )
-    .requiring(floor())
-    .escalating_to(Halt);
+    let mut pilot = Pilot::new(Fake::default(), Scripted(RefCell::new(vec![unsure(); 30])))
+        .requiring(floor())
+        .escalating_to(Halt);
 
     assert!(matches!(
         pilot.pursue("Silence notifications").expect("completes"),
@@ -165,21 +154,17 @@ fn halt_is_the_default_policy_written_out() {
 /// know what to do" from "I don't know which row".
 #[test]
 fn the_impasse_reports_what_jev_was_unsure_about() {
-    let mut pilot = Pilot::new(
-        Fake::default(),
-        Scripted(RefCell::new(vec![unsure(); 30])),
-        &Android,
-    )
-    .requiring(floor())
-    .escalating_to(|impasse: &Impasse<'_>| -> Result<Resolution, Infallible> {
-        assert!(impasse.operations.contains(&Operation::ScrollDown));
-        assert!(
-            format!("{}", impasse.because).contains("0.3"),
-            "{}",
-            impasse.because
-        );
-        Ok(Resolution::Stop)
-    });
+    let mut pilot = Pilot::new(Fake::default(), Scripted(RefCell::new(vec![unsure(); 30])))
+        .requiring(floor())
+        .escalating_to(|impasse: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            assert!(impasse.operations.contains(&Operation::ScrollDown));
+            assert!(
+                format!("{}", impasse.because).contains("0.3"),
+                "{}",
+                impasse.because
+            );
+            Ok(Resolution::Stop)
+        });
 
     pilot.pursue("Silence notifications").expect("completes");
 }
@@ -189,18 +174,14 @@ fn the_impasse_reports_what_jev_was_unsure_about() {
 /// becoming a tap somewhere arbitrary.
 #[test]
 fn an_escalation_cannot_name_a_row_that_is_not_on_screen() {
-    let mut pilot = Pilot::new(
-        Fake::default(),
-        Scripted(RefCell::new(vec![unsure(); 30])),
-        &Android,
-    )
-    .requiring(floor())
-    .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
-        Ok(Resolution::Choose {
-            operation: Operation::Tap,
-            target: Some(999),
-        })
-    });
+    let mut pilot = Pilot::new(Fake::default(), Scripted(RefCell::new(vec![unsure(); 30])))
+        .requiring(floor())
+        .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            Ok(Resolution::Choose {
+                operation: Operation::Tap,
+                target: Some(999),
+            })
+        });
 
     let ending = pilot.pursue("Silence notifications").expect("completes");
 
@@ -231,7 +212,6 @@ fn the_impasse_carries_what_jev_was_torn_between() {
             "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
             "is_error_screen": { "type": "noul", "noul": 0.01 },
         })])),
-        &Android,
     )
     .requiring(floor())
     .escalating_to(
@@ -301,7 +281,7 @@ fn a_covered_row_is_an_impasse_rather_than_a_failure() {
         "is_error_screen": { "type": "noul", "noul": 0.01 },
     });
 
-    let mut pilot = Pilot::new(Covered, Scripted(RefCell::new(vec![turn])), &Android);
+    let mut pilot = Pilot::new(Covered, Scripted(RefCell::new(vec![turn])));
 
     let ending = pilot
         .pursue("Tap the hidden row")
@@ -317,7 +297,7 @@ fn a_covered_row_is_an_impasse_rather_than_a_failure() {
 #[test]
 fn an_impasse_carries_what_the_screen_says() {
     let said = RefCell::new(Vec::new());
-    let mut pilot = Pilot::new(PinPad, Scripted(RefCell::new(vec![unsure(); 30])), &Android)
+    let mut pilot = Pilot::new(PinPad, Scripted(RefCell::new(vec![unsure(); 30])))
         .requiring(floor())
         .escalating_to(|impasse: &Impasse<'_>| -> Result<Resolution, Infallible> {
             said.borrow_mut()
@@ -359,7 +339,7 @@ impl Device for PinPad {
 #[test]
 fn an_impasse_lists_the_fields_it_invites_a_number_for() {
     let said = RefCell::new(Vec::new());
-    let mut pilot = Pilot::new(Typing, Scripted(RefCell::new(vec![unsure(); 30])), &Android)
+    let mut pilot = Pilot::new(Typing, Scripted(RefCell::new(vec![unsure(); 30])))
         .writing_with(
             |_: &jev_pilot::pilot::Writing<'_>| -> Result<Box<str>, Infallible> {
                 Ok("unused".into())
@@ -407,24 +387,20 @@ impl Device for Typing {
 #[test]
 fn an_answer_that_cannot_be_carried_out_is_asked_again() {
     let asked = std::cell::Cell::new(0_u32);
-    let mut pilot = Pilot::new(
-        Fake::default(),
-        Scripted(RefCell::new(vec![unsure(); 30])),
-        &Android,
-    )
-    .requiring(floor())
-    .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
-        asked.set(asked.get() + 1);
-        Ok(if asked.get() == 1 {
-            // A row this screen does not have.
-            Resolution::Choose {
-                operation: Operation::Tap,
-                target: Some(9_999),
-            }
-        } else {
-            Resolution::Stop
-        })
-    });
+    let mut pilot = Pilot::new(Fake::default(), Scripted(RefCell::new(vec![unsure(); 30])))
+        .requiring(floor())
+        .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            asked.set(asked.get() + 1);
+            Ok(if asked.get() == 1 {
+                // A row this screen does not have.
+                Resolution::Choose {
+                    operation: Operation::Tap,
+                    target: Some(9_999),
+                }
+            } else {
+                Resolution::Stop
+            })
+        });
 
     let _ = pilot.pursue("Silence notifications");
 
@@ -533,7 +509,7 @@ fn an_answer_to_a_covered_row_is_what_the_run_remembers_doing() {
         seen: std::rc::Rc::clone(&seen),
         turns: RefCell::new(vec![sure_tap("A2"), sure_tap("A2"), sure_tap("A2")]),
     };
-    let mut pilot = Pilot::new(BelowTheFold::default(), judge, &Android)
+    let mut pilot = Pilot::new(BelowTheFold::default(), judge)
         .limited_to(2)
         .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
             Ok(Resolution::Choose {
@@ -582,7 +558,6 @@ fn a_covered_row_is_scrolled_towards_rather_than_asked_about() {
             sure_tap("A2"),
             sure_tap("A2"),
         ])),
-        &Android,
     )
     .limited_to(2)
     .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
@@ -622,16 +597,12 @@ fn a_covered_row_a_scroll_does_not_move_is_asked_about() {
         }
     }
     let asked = std::cell::Cell::new(false);
-    let mut pilot = Pilot::new(
-        Pinned,
-        Scripted(RefCell::new(vec![sure_tap("A2"); 3])),
-        &Android,
-    )
-    .limited_to(3)
-    .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
-        asked.set(true);
-        Ok(Resolution::Stop)
-    });
+    let mut pilot = Pilot::new(Pinned, Scripted(RefCell::new(vec![sure_tap("A2"); 3])))
+        .limited_to(3)
+        .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            asked.set(true);
+            Ok(Resolution::Stop)
+        });
 
     let _ = pilot.pursue("Open result B");
 
@@ -652,7 +623,6 @@ fn an_impasse_says_which_rows_are_covered() {
     let mut pilot = Pilot::new(
         BelowTheFold::default(),
         Scripted(RefCell::new(vec![unsure()])),
-        &Android,
     )
     .requiring(floor())
     .escalating_to(|impasse: &Impasse<'_>| -> Result<Resolution, Infallible> {
@@ -689,7 +659,6 @@ fn a_screen_warning_the_user_off_is_asked_about_rather_than_acted_on() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted(RefCell::new(vec![screening(0.73, 0.89, "tap", 0.99)])),
-        &Android,
     )
     .escalating_to(|impasse: &Impasse<'_>| -> Result<Resolution, Infallible> {
         asked.set(true);
@@ -720,7 +689,6 @@ fn backing_away_from_a_warning_is_not_asked_about() {
             screening(0.73, 0.89, "back", 0.99),
             screening(0.0, 0.0, "done", 0.99),
         ])),
-        &Android,
     )
     .limited_to(2);
 
@@ -744,7 +712,6 @@ fn a_tap_on_a_screen_that_commits_is_held_to_the_higher_floor() {
     let mut committing = Pilot::new(
         Fake::default(),
         Scripted(RefCell::new(vec![screening(0.91, 0.05, "tap", 0.5)])),
-        &Android,
     )
     .with_floors(floors);
     let ending = committing
@@ -759,7 +726,6 @@ fn a_tap_on_a_screen_that_commits_is_held_to_the_higher_floor() {
             screening(0.05, 0.05, "tap", 0.5),
             screening(0.0, 0.0, "done", 0.99),
         ])),
-        &Android,
     )
     .with_floors(floors)
     .limited_to(2);
@@ -780,7 +746,6 @@ fn a_run_getting_nowhere_asks_before_it_ends() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted(RefCell::new(vec![sure_tap("A3"); 12])),
-        &Android,
     )
     .limited_to(10)
     .escalating_to(|impasse: &Impasse<'_>| -> Result<Resolution, Infallible> {
@@ -872,7 +837,7 @@ mod web {
 #[test]
 fn a_second_opinion_switches_tab_and_navigates_by_their_own_numbers() {
     use jev_pilot::snapshot::TabKey;
-    use web::{Browser, Web};
+    use web::Browser;
 
     let shown = std::rc::Rc::new(RefCell::new(Vec::new()));
     let recorded = std::rc::Rc::clone(&shown);
@@ -884,7 +849,7 @@ fn a_second_opinion_switches_tab_and_navigates_by_their_own_numbers() {
         "is_error_screen": { "type": "noul", "noul": 0.01 },
     }));
     let mut asked = 0;
-    let mut pilot = Pilot::new(Browser(Vec::new()), Scripted(RefCell::new(turns)), &Web)
+    let mut pilot = Pilot::new(Browser(Vec::new()), Scripted(RefCell::new(turns)))
         .requiring(floor())
         .navigating_to(["https://example.test/pricing", "https://example.test/blog"])
         .escalating_to(
@@ -940,7 +905,7 @@ fn an_unsure_judge_sends_every_step_to_the_desk() {
 
     let asked = std::rc::Rc::new(RefCell::new(0_u32));
     let counting = std::rc::Rc::clone(&asked);
-    let mut pilot = Pilot::new(Fake::default(), Unsure, &Android).escalating_to(
+    let mut pilot = Pilot::new(Fake::default(), Unsure).escalating_to(
         move |_: &Impasse<'_>| -> Result<Resolution, Infallible> {
             let mut asked = counting.borrow_mut();
             *asked += 1;
@@ -978,10 +943,9 @@ fn an_unsure_judge_sends_every_step_to_the_desk() {
 fn asking_nobody_never_reaches_the_judge() {
     use jev_pilot::pilot::unsure::Asking;
 
-    let mut pilot = Pilot::new(Fake::default(), Asking::<Scripted>::Nobody, &Android)
-        .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
-            Ok(Resolution::Stop)
-        });
+    let mut pilot = Pilot::new(Fake::default(), Asking::<Scripted>::Nobody).escalating_to(
+        |_: &Impasse<'_>| -> Result<Resolution, Infallible> { Ok(Resolution::Stop) },
+    );
 
     let ending = pilot
         .pursue("Silence notifications")
@@ -998,7 +962,6 @@ fn asking_a_judge_passes_its_answers_on() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Asking::Judge(Scripted(RefCell::new(vec![unsure(); 30]))),
-        &Android,
     )
     .requiring(floor());
 

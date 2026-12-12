@@ -87,7 +87,7 @@ fn keep_going() -> serde_json::Value {
 #[test]
 fn acceptance_checks_are_asked_alongside_everything_else() {
     let judge = Scripted::new(vec![verdict(0.97)]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android)
+    let mut pilot = Pilot::new(Fake::default(), judge)
         .confirming(["The thing playing is a full video, not a Short"]);
 
     pilot.pursue("Play a video").expect("completes");
@@ -104,7 +104,7 @@ fn acceptance_checks_are_asked_alongside_everything_else() {
 #[test]
 fn a_verdict_is_refused_when_an_acceptance_check_fails() {
     let judge = Scripted::new(vec![verdict(0.03), keep_going(), keep_going()]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android)
+    let mut pilot = Pilot::new(Fake::default(), judge)
         .confirming(["The thing playing is a full video, not a Short"])
         .limited_to(2);
 
@@ -121,7 +121,7 @@ fn a_verdict_is_refused_when_an_acceptance_check_fails() {
 #[test]
 fn a_verdict_stands_when_the_checks_agree() {
     let judge = Scripted::new(vec![verdict(0.97)]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android)
+    let mut pilot = Pilot::new(Fake::default(), judge)
         .confirming(["The thing playing is a full video, not a Short"]);
 
     assert_eq!(
@@ -135,7 +135,7 @@ fn a_verdict_stands_when_the_checks_agree() {
 #[test]
 fn the_failed_check_is_carried_into_the_next_step() {
     let judge = Scripted::new(vec![verdict(0.03), keep_going(), keep_going()]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android)
+    let mut pilot = Pilot::new(Fake::default(), judge)
         .confirming(["The thing playing is a full video, not a Short"])
         .limited_to(2);
 
@@ -184,7 +184,6 @@ fn a_verdict_on_an_empty_screen_is_not_accepted() {
     let mut pilot = Pilot::new(
         Blank,
         Scripted::new(vec![confident(), confident(), confident()]),
-        &Android,
     )
     .confirming(["The Storage screen is open"])
     .limited_to(2);
@@ -205,7 +204,7 @@ fn a_verdict_on_an_empty_screen_is_not_accepted() {
 #[test]
 fn a_criterion_may_carry_its_own_boundary_cases() {
     let judge = Scripted::new(vec![verdict(0.97)]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android).confirming([Criterion::that(
+    let mut pilot = Pilot::new(Fake::default(), judge).confirming([Criterion::that(
         "The thing playing is a full-length video",
     )
     .where_true("A player is open on an item lasting minutes, with a scrubber")
@@ -229,7 +228,7 @@ fn a_criterion_may_carry_its_own_boundary_cases() {
 #[test]
 fn a_plain_string_is_still_a_criterion() {
     let judge = Scripted::new(vec![verdict(0.97)]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android).confirming(["A video is playing"]);
+    let mut pilot = Pilot::new(Fake::default(), judge).confirming(["A video is playing"]);
 
     pilot.pursue("Play a video").expect("completes");
 
@@ -265,7 +264,6 @@ fn criteria_that_all_hold_end_the_run_whatever_the_progress_score_says() {
             });
             20
         ]),
-        &Android,
     )
     .confirming(["A transfer receipt is showing"]);
 
@@ -303,7 +301,6 @@ fn a_planned_run_is_not_finished_by_criteria_that_held_before_it_did_anything() 
                 "check_0": { "type": "noul", "noul": 0.97 },
             }),
         ]),
-        &Android,
     )
     .following(["Turn Wi-Fi on", "Turn Wi-Fi off again"])
     .confirming(["Wi-Fi is off"]);
@@ -343,11 +340,10 @@ fn a_run_is_not_finished_while_any_criterion_is_unconfirmed() {
         "check_0": { "type": "noul", "noul": 0.97 },
         "check_1": { "type": "noul", "noul": 0.97 },
     });
-    let mut pilot = Pilot::new(Fake::default(), Scripted::new(vec![half, both]), &Android)
-        .confirming([
-            "A transfer receipt is showing",
-            "It carries a reference number",
-        ]);
+    let mut pilot = Pilot::new(Fake::default(), Scripted::new(vec![half, both])).confirming([
+        "A transfer receipt is showing",
+        "It carries a reference number",
+    ]);
 
     let ending = pilot.pursue("transfer fifty pesos").expect("it completes");
 
@@ -368,7 +364,7 @@ fn a_refused_verdict_is_still_a_step_in_the_record() {
     let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
     let log = std::rc::Rc::clone(&seen);
     let judge = Scripted::new(vec![verdict(0.03), verdict(0.97)]);
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android)
+    let mut pilot = Pilot::new(Fake::default(), judge)
         .confirming(["The thing playing is a full video, not a Short"])
         .watching(move |step| log.borrow_mut().push((step.index, step.acted)));
 

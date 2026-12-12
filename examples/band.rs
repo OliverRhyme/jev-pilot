@@ -171,7 +171,6 @@ fn first_request(
             read,
         },
         Keep(Rc::clone(&kept)),
-        browser,
     );
     // The run ends at its first judgement, by design; what matters is the
     // request that judgement was asked.
