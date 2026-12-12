@@ -19,6 +19,7 @@ use memory::{Ended, Key, Memory};
 use zeroize::{Zeroize as _, Zeroizing};
 
 pub mod memory;
+pub mod unsure;
 
 /// Something that can answer a step's questions.
 pub trait Judge {

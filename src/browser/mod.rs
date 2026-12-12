@@ -17,4 +17,5 @@ pub mod install;
 pub mod launch;
 pub mod packaged;
 pub mod read;
+pub mod session;
 pub mod transport;

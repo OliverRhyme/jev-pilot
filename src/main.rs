@@ -373,40 +373,6 @@ fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
 ///
 /// `urls` are the addresses `navigate` may go to, for a browser; `after` says
 /// what only this kind of device can say once the run is over.
-/// Jev, or nobody: a desk-only run sends every step to the desk.
-enum AnyJudge<J> {
-    Real(J),
-    DeskOnly,
-}
-
-impl<J: jev_pilot::pilot::Judge> jev_pilot::pilot::Judge for AnyJudge<J> {
-    type Error = J::Error;
-
-    fn evaluate(
-        &self,
-        state: serde_json::Value,
-        questions: &jev_pilot::step::StepQuestions<'_>,
-    ) -> Result<jev_pilot::step::StepAnswers, Self::Error> {
-        match self {
-            Self::Real(judge) => judge.evaluate(state, questions),
-            Self::DeskOnly => Ok(desk_only_answers()),
-        }
-    }
-}
-
-/// An answer sure of nothing, so the step goes to the desk.
-fn desk_only_answers() -> jev_pilot::step::StepAnswers {
-    #[allow(clippy::expect_used)]
-    serde_json::from_value(serde_json::json!({
-        "operation": {"type": "choice", "choice": "wait", "confidence": 0.0,
-            "probabilities": {"wait": 0.0}},
-        "goal_met": {"type": "score", "score": 1.0, "confidence": 1.0,
-            "probabilities": {"0": 0.0, "1": 1.0, "2": 0.0}},
-        "is_error_screen": {"type": "noul", "noul": 0.0}
-    }))
-    .expect("a fixed answer that parses")
-}
-
 fn drive<D>(
     device: D,
     platform: &dyn Platform,
@@ -459,9 +425,9 @@ where
     // Desk-only: every step goes straight to the desk, and Jev is not asked
     // about the screen at all. For a caller that asks its own questions.
     let judge = if std::env::var_os("JEV_PILOT_DESK_ONLY").is_some() {
-        AnyJudge::DeskOnly
+        jev_pilot::pilot::unsure::Asking::Nobody
     } else {
-        AnyJudge::Real(recorded)
+        jev_pilot::pilot::unsure::Asking::Judge(recorded)
     };
     let choosing = Rc::clone(&desk);
     let writing = Rc::clone(&desk);
@@ -559,21 +525,17 @@ fn report(step: &jev_pilot::pilot::StepReport<'_>) {
 #[cfg(feature = "browser")]
 mod web {
     use super::{drive, print_screen};
-    use jev_pilot::browser::device::BrowserDevice;
     use jev_pilot::browser::discover::{
-        ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, read_active_port,
-        tab_line, user_data_dir,
+        ActivePort, AttachError, Channel, Os, read_active_port, tab_line, user_data_dir,
     };
-    use jev_pilot::browser::engine::{BrowserCommand, BrowserEngine as _, CdpEngine};
     use jev_pilot::browser::launch::{Fresh, Interrupted, LaunchError, find_chrome};
+    use jev_pilot::browser::session::{Opened, Proved};
     use jev_pilot::browser::transport::{Connection, Socket, Wire, WireError};
     use jev_pilot::cli::{BrowserMode, BrowserTarget, RunRequest};
     use jev_pilot::credential::ApiKey;
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::Device;
     use jev_pilot::platform::browser::Browser;
-    use jev_pilot::platform::page::PageTab;
-    use jev_pilot::snapshot::{Snapshot, TabKey};
-    use serde_json::{Value, json};
+    use serde_json::json;
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard, Once, PoisonError};
     use std::time::Duration;
@@ -664,7 +626,7 @@ mod web {
         *on_interrupt() = Some(what);
     }
 
-    /// The browser this run started, if it started one.
+    /// The browser this run started.
     ///
     /// Dropping it clears what Ctrl-C would undo, then closes the browser and
     /// removes its profile, with Ctrl-C held off until that is done. That
@@ -679,10 +641,6 @@ mod web {
             undo_on_interrupt(fresh.interrupted(port));
             Self(Some(fresh))
         }
-
-        fn is_some(&self) -> bool {
-            self.0.is_some()
-        }
     }
 
     impl Drop for Started {
@@ -696,78 +654,23 @@ mod web {
     /// How long a fresh browser is given to open its debugging port.
     const FRESH_START: Duration = Duration::from_secs(20);
 
-    /// How long the calls made before the engine takes over may take.
+    /// How long connecting to a fresh browser's port may take.
     const CALL: Duration = Duration::from_secs(10);
 
-    /// A browser session: the device a run drives, and the browser this run
-    /// started, if it started one.
-    ///
-    /// Dropping it asks a fresh browser to close through the engine, then
-    /// reaps that browser and removes its profile, and only after that do the
-    /// fields drop and the engine let go of its tab, which has gone with its
-    /// browser by then. An attach or extension run has no fresh browser, and
-    /// the engine only lets go.
-    pub struct Session {
-        device: BrowserDevice<CdpEngine<AnyWire>>,
-        fresh: Started,
-    }
+    /// A browser session, with the browser this run started held so that
+    /// Ctrl-C forgets it once it is gone.
+    type Session = jev_pilot::browser::session::Session<AnyWire, Started>;
 
-    impl Drop for Session {
-        fn drop(&mut self) {
-            let mut held = on_interrupt();
-            *held = None;
-            if let Some(fresh) = self.fresh.0.take() {
-                let _ = self.device.engine_mut().close_browser();
-                drop(fresh);
-            }
-        }
-    }
-
-    impl Device for Session {
-        type Error = <BrowserDevice<CdpEngine<AnyWire>> as Device>::Error;
-
-        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
-            self.device.observe()
-        }
-
-        fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
-            self.device.perform(command)
-        }
-
-        fn outcome(&mut self) -> Option<Box<str>> {
-            self.device.outcome()
-        }
-
-        fn refused(&mut self) -> bool {
-            self.device.refused()
-        }
-    }
-
-    impl Session {
-        /// The driven tab's title and address, for the run's header.
-        fn describe_tab(&mut self) -> Option<String> {
-            let engine = self.device.engine_mut();
-            let current = engine.current_tab();
-            let tabs = engine.tabs().ok()?;
-            let tab = tabs.into_iter().find(|t| t.key == current)?;
-            Some(format!("{} — {}", tab.title, tab.url))
-        }
-    }
-
-    /// A connection to a browser that has proved to be Chrome, with its tabs.
-    struct Connected {
-        wire: AnyWire,
-        tabs: Vec<PageTab>,
-        fresh: Started,
-    }
-
-    /// Connect to the browser the target names, once.
+    /// Connect to the browser the target names, once, and prove it is Chrome.
     ///
     /// In attach mode the handshake raises Chrome's prompt, so it is made as
     /// soon as the run starts and never retried; a retry would stack a second
     /// prompt on the first.
-    fn connect(target: &BrowserTarget, goal: Option<&str>) -> Result<Connected, Error> {
-        let (wire, fresh, binary) = match &target.mode {
+    fn connect(
+        target: &BrowserTarget,
+        goal: Option<&str>,
+    ) -> Result<Proved<AnyWire, Started>, Error> {
+        let opened = match &target.mode {
             BrowserMode::Attach {
                 channel,
                 endpoint,
@@ -788,7 +691,7 @@ mod web {
                 eprintln!("Click Allow in Chrome (Enter chooses Cancel)");
                 let socket = Socket::connect(&endpoint, Duration::from_secs(*allow_wait))
                     .map_err(AttachError::from)?;
-                (AnyWire::Socket(socket), Started(None), None)
+                Opened::attached(AnyWire::Socket(socket))
             }
             BrowserMode::Fresh { chrome, headless } => {
                 let binary = find_chrome(
@@ -801,120 +704,23 @@ mod web {
                 let (fresh, port) = Fresh::start(&binary, *headless, FRESH_START)?;
                 let fresh = Started::new(fresh, &port);
                 let socket = Socket::connect(&port.endpoint(), CALL).map_err(AttachError::from)?;
-                (AnyWire::Socket(socket), fresh, Some(binary))
+                Opened::started(AnyWire::Socket(socket), fresh, binary)
             }
             BrowserMode::Extension { .. } => {
                 undo_on_interrupt(Interrupted::Attached);
-                (
-                    super::bridge::connect(target, goal.unwrap_or_default())?,
-                    Started(None),
-                    None,
-                )
+                Opened::attached(super::bridge::connect(target, goal.unwrap_or_default())?)
             }
         };
-        let mut connection = Connection::new(wire);
-        // Nothing is typed into a browser until it has said it is Chrome: a
-        // stale port file can name a port another program now holds.
-        let version = connection.call("Browser.getVersion", json!({}), None, CALL)?;
-        if !is_chrome(&version) {
-            let product = version
-                .get("product")
-                .and_then(Value::as_str)
-                .unwrap_or("something unnamed");
-            // A browser this run started is not a stale endpoint; say which
-            // binary it was.
-            return Err(match binary {
-                Some(binary) => LaunchError::NotChrome {
-                    binary,
-                    product: product.into(),
-                }
-                .into(),
-                None => AttachError::NotChrome {
-                    product: product.into(),
-                }
-                .into(),
-            });
-        }
-        let targets = connection.call("Target.getTargets", json!({}), None, CALL)?;
-        Ok(Connected {
-            wire: connection.into_wire(),
-            tabs: page_tabs(&targets),
-            fresh,
-        })
-    }
-
-    fn page_tabs(targets: &Value) -> Vec<PageTab> {
-        targets
-            .get("targetInfos")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
-            .map(|t| {
-                let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default();
-                PageTab {
-                    key: TabKey::new(s("targetId")),
-                    title: s("title").into(),
-                    url: s("url").into(),
-                    opened_by_run: false,
-                }
-            })
-            .collect()
-    }
-
-    /// Whether tabs are to be listed by id and site alone.
-    fn sites_only(target: &BrowserTarget) -> bool {
-        matches!(
-            target.mode,
-            BrowserMode::Attach {
-                sites_only: true,
-                ..
-            } | BrowserMode::Extension { sites_only: true }
-        )
-    }
-
-    /// A tab that could not be chosen, as an error that lists the tabs the
-    /// way the target asks.
-    fn unchosen(target: &BrowserTarget) -> impl Fn(TabChoice) -> Error + '_ {
-        move |choice| {
-            if sites_only(target) {
-                choice.listing(true).into()
-            } else {
-                choice.into()
-            }
-        }
+        Ok(opened.prove()?)
     }
 
     fn home_dir() -> Option<PathBuf> {
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
     }
 
-    /// Connect, and attach to the tab the target names.
-    ///
-    /// A fresh browser starts on one blank tab the run owns, and `--open`
-    /// loads its address there; in attach mode `--open` opens a new tab, so
-    /// none of the owner's is touched.
+    /// Connect, and drive the tab the target names.
     fn session(target: &BrowserTarget, goal: Option<&str>) -> Result<Session, Error> {
-        let Connected { wire, tabs, fresh } = connect(target, goal)?;
-        let engine = match (&target.open, fresh.is_some()) {
-            (Some(url), false) => CdpEngine::open(wire, url)?,
-            (open, true) if target.tab.is_none() => {
-                let tab = choose_tab(&tabs, None).map_err(unchosen(target))?;
-                let mut engine = CdpEngine::attach(wire, &tab.key, true)?;
-                if let Some(url) = open {
-                    engine.perform(&BrowserCommand::Navigate(url.clone()))?;
-                }
-                engine
-            }
-            _ => {
-                let tab = choose_tab(&tabs, target.tab.as_deref()).map_err(unchosen(target))?;
-                CdpEngine::attach(wire, &tab.key, fresh.is_some())?
-            }
-        };
-        Ok(Session {
-            device: BrowserDevice::with_platform(engine, platform_for(target)),
-            fresh,
-        })
+        Ok(connect(target, goal)?.drive(target, platform_for(target))?)
     }
 
     /// The Browser platform a target asks for.
@@ -930,17 +736,14 @@ mod web {
 
     /// `devices --browser …`: the browser's tabs, with their ids.
     pub fn list_tabs(target: &BrowserTarget) -> Result<(), Error> {
-        let Connected { wire, tabs, fresh } = connect(target, None)?;
-        if tabs.is_empty() {
+        let proved = connect(target, None)?;
+        if proved.tabs().is_empty() {
             println!("no tabs open");
         }
-        for tab in &tabs {
-            println!("{}", tab_line(tab, sites_only(target)));
+        for tab in proved.tabs() {
+            println!("{}", tab_line(tab, target.sites_only()));
         }
-        if fresh.is_some() {
-            let _ = Connection::new(wire).send("Browser.close", json!({}), None);
-        }
-        drop(fresh);
+        proved.close();
         Ok(())
     }
 

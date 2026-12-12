@@ -5,7 +5,8 @@
 #![cfg(feature = "browser")]
 
 use jev_pilot::browser::discover::{
-    ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, user_data_dir,
+    ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, page_tabs,
+    user_data_dir,
 };
 use jev_pilot::browser::transport::ConnectError;
 use jev_pilot::platform::page::PageTab;
@@ -320,6 +321,41 @@ fn without_a_match_string_only_a_single_tab_is_chosen() {
         choose_tab(&tabs(), None),
         Err(TabChoice::Ambiguous(_))
     ));
+}
+
+/// Chrome lists service workers and its own UI among its targets; only pages
+/// are tabs a run may drive, and none of them is the run's own until a run
+/// says so. Read from a real Chrome's reply.
+#[test]
+fn only_pages_are_listed_as_tabs_from_a_real_target_list() {
+    let targets: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cdp/signup/targets.json")).expect("JSON");
+
+    let tabs = page_tabs(&targets);
+
+    assert_eq!(
+        tabs,
+        vec![
+            PageTab {
+                key: TabKey::new("E8DD778F620BA08560C3270923315360"),
+                title: "about:blank".into(),
+                url: "about:blank".into(),
+                opened_by_run: false,
+            },
+            PageTab {
+                key: TabKey::new("933B271DD0EC81D3402A478AE60B40E5"),
+                title: "Sign up".into(),
+                url: "http://127.0.0.1:52578/signup".into(),
+                opened_by_run: false,
+            },
+        ]
+    );
+}
+
+/// A reply with no target list is no tabs, not a failure.
+#[test]
+fn a_reply_without_targets_lists_no_tabs() {
+    assert_eq!(page_tabs(&json!({})), Vec::<PageTab>::new());
 }
 
 // --- launching a fresh browser ---
@@ -798,5 +834,504 @@ fn a_tab_listing_by_site_shows_no_titles_or_paths() {
     assert_eq!(
         tab_line(&inbox, false),
         "A1  Inbox  https://mail.example.test/inbox"
+    );
+}
+
+// --- opening a session: Opened, Proved, Session ---
+
+mod scripted;
+
+use jev_pilot::browser::session::{Opened, SessionError};
+use scripted::Script;
+
+fn recorded(name: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(format!(
+        "{}/tests/fixtures/cdp/signup/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("a recorded reply");
+    serde_json::from_str(&text).expect("JSON")
+}
+
+/// A wire to the owner's browser, which this run did not start.
+fn attached(script: &Script) -> Opened<Script, Reaped> {
+    Opened::attached(script.clone())
+}
+
+/// A browser this run started, whose reaping is noted in the script's order.
+struct Reaped(Script);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        self.0.note("reaped");
+    }
+}
+
+/// What a stale port file can lead to: something that answers, and is not
+/// Chrome.
+fn not_chrome(script: &Script) {
+    script.on("Browser.getVersion", json!({"product": "Firefox/140.0"}));
+}
+
+/// A stale port file can name a port another program now holds, so the first
+/// thing sent on any wire is the version question, and when the answer is not
+/// Chrome nothing else is sent at all.
+#[test]
+fn nothing_is_sent_before_the_browser_has_said_it_is_chrome() {
+    let script = Script::new();
+    not_chrome(&script);
+
+    let Err(error) = attached(&script).prove() else {
+        panic!("something that is not Chrome was taken for it");
+    };
+
+    assert_eq!(script.methods(), ["Browser.getVersion"]);
+    assert!(
+        matches!(error, SessionError::Attach(AttachError::NotChrome { .. })),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("nothing was typed"), "{error}");
+}
+
+/// A browser this run started is not a stale endpoint: the refusal names the
+/// binary that was started, and the browser is reaped.
+#[test]
+fn a_started_browser_that_is_not_chrome_names_its_binary_and_is_reaped() {
+    let script = Script::new();
+    not_chrome(&script);
+
+    let Err(error) = Opened::started(
+        script.clone(),
+        Reaped(script.clone()),
+        PathBuf::from("/opt/other/browser"),
+    )
+    .prove() else {
+        panic!("something that is not Chrome was taken for it");
+    };
+
+    assert!(error.to_string().contains("/opt/other/browser"), "{error}");
+    assert_eq!(script.order(), ["sent Browser.getVersion", "reaped"]);
+}
+
+/// Once the browser has said it is Chrome, its tabs are listed.
+#[test]
+fn a_proved_browser_lists_its_tabs() {
+    let script = Script::new();
+    script
+        .on("Browser.getVersion", recorded("version"))
+        .on("Target.getTargets", recorded("targets"));
+
+    let proved = attached(&script).prove().expect("Chrome");
+
+    assert_eq!(
+        script.methods(),
+        ["Browser.getVersion", "Target.getTargets"]
+    );
+    assert_eq!(proved.tabs(), page_tabs(&recorded("targets")));
+}
+
+/// Done after listing, a browser this run started is closed before it is
+/// reaped.
+#[test]
+fn closing_a_proved_started_browser_closes_it_before_it_is_reaped() {
+    let script = Script::new();
+    script.on("Browser.getVersion", recorded("version"));
+    let proved = Opened::started(
+        script.clone(),
+        Reaped(script.clone()),
+        PathBuf::from("/opt/chrome"),
+    )
+    .prove()
+    .expect("Chrome");
+    script.clear_order();
+
+    proved.close();
+
+    assert_eq!(script.order(), ["sent Browser.close", "reaped"]);
+}
+
+/// The owner's browser is only let go of: nothing is closed.
+#[test]
+fn closing_a_proved_attached_browser_closes_nothing() {
+    let script = Script::new();
+    script.on("Browser.getVersion", recorded("version"));
+    let proved = attached(&script).prove().expect("Chrome");
+    script.clear_order();
+
+    proved.close();
+
+    assert_eq!(script.order(), Vec::<String>::new());
+}
+
+// --- driving a tab: the tab rule, and what a session closes ---
+
+use jev_pilot::browser::discover::site_of;
+use jev_pilot::cli::{BrowserMode, BrowserTarget};
+use jev_pilot::platform::browser::Browser;
+use scripted::Answer;
+
+fn attach_mode(sites_only: bool) -> BrowserTarget {
+    BrowserTarget {
+        mode: BrowserMode::Attach {
+            channel: "stable".into(),
+            endpoint: None,
+            allow_wait: 30,
+            sites_only,
+        },
+        tab: None,
+        open: None,
+        urls: Vec::new(),
+        skip: Vec::new(),
+    }
+}
+
+fn fresh_mode() -> BrowserTarget {
+    BrowserTarget {
+        mode: BrowserMode::Fresh {
+            chrome: None,
+            headless: true,
+        },
+        ..attach_mode(false)
+    }
+}
+
+/// Chrome, with the recorded tabs, which attaches to whatever it is asked to.
+fn chrome(script: &Script) {
+    script
+        .on("Browser.getVersion", recorded("version"))
+        .on("Target.getTargets", recorded("targets"))
+        .on("Target.attachToTarget", json!({"sessionId": "S1"}));
+}
+
+/// A fresh browser: Chrome, on its one blank tab.
+fn fresh_chrome(script: &Script) {
+    script
+        .on("Browser.getVersion", recorded("version"))
+        .on(
+            "Target.getTargets",
+            json!({"targetInfos": [
+                {"targetId": "BLANK", "type": "page", "title": "about:blank", "url": "about:blank"},
+            ]}),
+        )
+        .on("Target.attachToTarget", json!({"sessionId": "S1"}));
+}
+
+/// The replies a navigation to `url` gets: it commits, loads, and the page
+/// is quiet.
+fn navigation(script: &Script, url: &str) {
+    script.answer(
+        "Page.navigate",
+        Answer::EventsThen(
+            vec![json!({"method": "Page.frameNavigated", "params": {"frame": {"id": "F", "loaderId": "L2", "url": url}}, "sessionId": "S1"})],
+            Box::new(Answer::ThenEvents(
+                Box::new(Answer::Result(json!({"frameId": "F", "loaderId": "L2"}))),
+                vec![json!({"method": "Page.loadEventFired", "params": {"timestamp": 1.0}, "sessionId": "S1"})],
+            )),
+        ),
+    );
+    script
+        .on(
+            "Page.createIsolatedWorld",
+            json!({"executionContextId": 42}),
+        )
+        .on(
+            "Runtime.callFunctionOn",
+            json!({"result": {"type": "object", "value": {"quiet": 120, "mutations": 0}}}),
+        );
+}
+
+fn started(script: &Script) -> Opened<Script, Reaped> {
+    Opened::started(
+        script.clone(),
+        Reaped(script.clone()),
+        PathBuf::from("/opt/chrome"),
+    )
+}
+
+/// `--open` on the owner's browser opens a tab of the run's own and drives
+/// that: none of the owner's tabs is attached to.
+#[test]
+fn open_on_an_attached_browser_makes_a_new_tab_and_touches_none_of_the_owners() {
+    let script = Script::new();
+    chrome(&script);
+    script.on("Target.createTarget", json!({"targetId": "NEW"}));
+    navigation(&script, "https://example.test/");
+    let target = BrowserTarget {
+        open: Some("https://example.test/".into()),
+        ..attach_mode(false)
+    };
+
+    let session = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+
+    assert_eq!(
+        script
+            .methods()
+            .iter()
+            .filter(|m| *m == "Target.createTarget")
+            .count(),
+        1
+    );
+    assert_eq!(
+        script.params_of("Target.attachToTarget"),
+        [json!({"targetId": "NEW", "flatten": true})]
+    );
+    assert_eq!(
+        script.params_of("Page.navigate"),
+        [json!({"url": "https://example.test/"})]
+    );
+    drop(session);
+}
+
+/// A fresh browser starts on one blank tab the run owns: `--open` sends that
+/// tab to its address instead of opening another.
+#[test]
+fn a_fresh_browser_drives_its_one_blank_tab_and_sends_it_to_the_open_address() {
+    let script = Script::new();
+    fresh_chrome(&script);
+    navigation(&script, "https://example.test/");
+    let target = BrowserTarget {
+        open: Some("https://example.test/".into()),
+        ..fresh_mode()
+    };
+
+    let session = started(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+
+    assert!(!script.methods().contains(&"Target.createTarget".to_owned()));
+    assert_eq!(
+        script.params_of("Target.attachToTarget"),
+        [json!({"targetId": "BLANK", "flatten": true})]
+    );
+    assert_eq!(
+        script.params_of("Page.navigate"),
+        [json!({"url": "https://example.test/"})]
+    );
+    drop(session);
+}
+
+/// Without `--open`, the tab `--tab` names is attached to, and nothing is
+/// opened or navigated.
+#[test]
+fn an_attached_browser_drives_the_tab_it_is_told_to() {
+    let script = Script::new();
+    chrome(&script);
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..attach_mode(false)
+    };
+
+    let session = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+
+    assert_eq!(
+        script.params_of("Target.attachToTarget"),
+        [json!({"targetId": "933B271DD0EC81D3402A478AE60B40E5", "flatten": true})]
+    );
+    assert_eq!(
+        script.params_of("Page.navigate"),
+        Vec::<serde_json::Value>::new()
+    );
+    assert_eq!(
+        script.params_of("Target.createTarget"),
+        Vec::<serde_json::Value>::new()
+    );
+    drop(session);
+}
+
+/// For a caller other than the owner, a tab that cannot be chosen is refused
+/// with the tabs listed by site alone: no title or path of the owner's.
+#[test]
+fn a_tab_that_cannot_be_chosen_is_listed_by_site_alone_when_the_target_asks() {
+    let script = Script::new();
+    chrome(&script);
+    let target = BrowserTarget {
+        tab: Some("nowhere".into()),
+        ..attach_mode(true)
+    };
+
+    let Err(error) = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+    else {
+        panic!("a tab that matches nothing was chosen");
+    };
+
+    let said = error.to_string();
+    assert!(
+        said.contains(site_of("http://127.0.0.1:52578/signup")),
+        "{said}"
+    );
+    assert!(!said.contains("Sign up"), "{said}");
+    assert!(!said.contains("/signup"), "{said}");
+    assert_eq!(
+        script.params_of("Target.attachToTarget"),
+        Vec::<serde_json::Value>::new()
+    );
+}
+
+/// The owner reading their own terminal is shown the titles and addresses.
+#[test]
+fn a_tab_that_cannot_be_chosen_is_listed_in_full_otherwise() {
+    let script = Script::new();
+    chrome(&script);
+    let target = BrowserTarget {
+        tab: Some("nowhere".into()),
+        ..attach_mode(false)
+    };
+
+    let Err(error) = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+    else {
+        panic!("a tab that matches nothing was chosen");
+    };
+
+    assert!(error.to_string().contains("Sign up"), "{error}");
+}
+
+/// A browser this run started is reaped even when the run never got as far as
+/// a tab.
+#[test]
+fn a_session_that_fails_to_attach_still_reaps_the_browser_it_started() {
+    let script = Script::new();
+    script
+        .on("Browser.getVersion", recorded("version"))
+        .on("Target.getTargets", recorded("targets"))
+        .answer(
+            "Target.attachToTarget",
+            Answer::Error("No target with given id found"),
+        );
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..fresh_mode()
+    };
+
+    let Err(error) = started(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+    else {
+        panic!("a refused attach made a session");
+    };
+
+    assert!(
+        error.to_string().contains("No target with given id found"),
+        "{error}"
+    );
+    assert_eq!(script.order().last().map(String::as_str), Some("reaped"));
+}
+
+/// At its end, a fresh run asks its browser to close, then reaps it, and only
+/// after that does the engine let go of its tab. Detaching first would cost a
+/// round trip to a browser about to close.
+#[test]
+fn a_fresh_session_closes_its_browser_before_it_is_reaped() {
+    let script = Script::new();
+    fresh_chrome(&script);
+    let session = started(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&fresh_mode(), Browser::default())
+        .expect("drives");
+    script.clear_order();
+
+    drop(session);
+
+    assert_eq!(
+        script.order(),
+        [
+            "sent Browser.close",
+            "reaped",
+            "sent Target.detachFromTarget"
+        ]
+    );
+}
+
+/// The owner's browser is only let go of.
+#[test]
+fn an_attached_session_closes_nothing() {
+    let script = Script::new();
+    chrome(&script);
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..attach_mode(false)
+    };
+    let session = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+    script.clear_order();
+
+    drop(session);
+
+    assert_eq!(script.order(), ["sent Target.detachFromTarget"]);
+}
+
+/// What the browser said about a command, and whether it refused it, reach
+/// the pilot through the session.
+#[test]
+fn a_session_passes_on_what_a_command_did_and_that_it_was_refused() {
+    let script = Script::new();
+    chrome(&script);
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..attach_mode(false)
+    };
+    let mut session = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+
+    session
+        .perform(&Command::Fill {
+            at: Point { x: 1, y: 1 },
+            node: NodeKey::new("not a key this browser gave"),
+            text: "words".into(),
+        })
+        .expect("a refusal is not an error");
+
+    assert!(session.refused());
+    assert_eq!(
+        session.outcome().as_deref(),
+        Some("the tap was not made: the row is not one this browser read")
+    );
+}
+
+/// The run's header names the tab it drives.
+#[test]
+fn a_session_describes_the_tab_it_drives() {
+    let script = Script::new();
+    chrome(&script);
+    // Asked again by the engine as it attaches, and once more for the header.
+    script
+        .on("Target.getTargets", recorded("targets"))
+        .on("Target.getTargets", recorded("targets"));
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..attach_mode(false)
+    };
+    let mut session = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+
+    assert_eq!(
+        session.describe_tab().as_deref(),
+        Some("Sign up — http://127.0.0.1:52578/signup")
     );
 }

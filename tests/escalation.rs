@@ -914,3 +914,80 @@ fn a_second_opinion_switches_tab_and_navigates_by_their_own_numbers() {
         ],
     );
 }
+
+/// A desk-only run asks the model nothing about the screen: every step is an
+/// impasse, and what the desk chooses is carried out, until it says stop.
+#[test]
+fn an_unsure_judge_sends_every_step_to_the_desk() {
+    use jev_pilot::pilot::unsure::Unsure;
+
+    let asked = std::rc::Rc::new(RefCell::new(0_u32));
+    let counting = std::rc::Rc::clone(&asked);
+    let mut pilot = Pilot::new(Fake::default(), Unsure, &Android).escalating_to(
+        move |_: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            let mut asked = counting.borrow_mut();
+            *asked += 1;
+            Ok(if *asked < 3 {
+                Resolution::Choose {
+                    operation: Operation::Tap,
+                    target: Some(2),
+                }
+            } else {
+                Resolution::Stop
+            })
+        },
+    );
+
+    let ending = pilot
+        .pursue("Silence notifications")
+        .expect("the run completes");
+
+    assert_eq!(*asked.borrow(), 3, "every step went to the desk");
+    assert!(
+        pilot
+            .device()
+            .performed
+            .iter()
+            .any(|c| matches!(c, Command::Tap(_))),
+        "what the desk chose was carried out: {:?}",
+        pilot.device().performed
+    );
+    assert!(matches!(ending, Ending::Uncertain { .. }), "got {ending:?}");
+}
+
+/// One judge or nobody, chosen when the run starts: with nobody, the judge
+/// it holds is never asked.
+#[test]
+fn asking_nobody_never_reaches_the_judge() {
+    use jev_pilot::pilot::unsure::Asking;
+
+    let mut pilot = Pilot::new(Fake::default(), Asking::<Scripted>::Nobody, &Android)
+        .escalating_to(|_: &Impasse<'_>| -> Result<Resolution, Infallible> {
+            Ok(Resolution::Stop)
+        });
+
+    let ending = pilot
+        .pursue("Silence notifications")
+        .expect("the run completes");
+
+    assert!(matches!(ending, Ending::Uncertain { .. }), "got {ending:?}");
+}
+
+/// Asking a judge passes its answers through unchanged.
+#[test]
+fn asking_a_judge_passes_its_answers_on() {
+    use jev_pilot::pilot::unsure::Asking;
+
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Asking::Judge(Scripted(RefCell::new(vec![unsure(); 30]))),
+        &Android,
+    )
+    .requiring(floor());
+
+    let ending = pilot
+        .pursue("Silence notifications")
+        .expect("the run completes");
+
+    assert!(matches!(ending, Ending::Uncertain { .. }), "got {ending:?}");
+}
