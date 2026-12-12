@@ -316,6 +316,46 @@ impl Memory {
             .is_some_and(|(place, sent)| *place == self.here && sent == did)
     }
 
+    /// How many settle budgets the next act is given to move the screen.
+    ///
+    /// One more with each act that changed nothing. A button backed by a
+    /// network call shows no change and emits no events while the call is in
+    /// flight, so every signal available agrees — correctly — that the screen
+    /// has not moved, and the only thing separating "not yet" from "never" is
+    /// how long the run is willing to wait. Measured: Continue tapped five
+    /// times on a transfer form, the run stopped for want of progress, and
+    /// the summary appeared afterwards. Costs nothing when acts work, because
+    /// then this is always one.
+    #[must_use]
+    pub fn patience(&self) -> u32 {
+        self.ineffective + 1
+    }
+
+    /// Whether a covered row past the fold may be scrolled towards rather
+    /// than asked about.
+    ///
+    /// Only for as long as acts move the screen: a row pinned under a dialog,
+    /// where no scroll can help, then still reaches a second opinion.
+    #[must_use]
+    pub fn may_scroll(&self) -> bool {
+        self.ineffective == 0
+    }
+
+    /// Whether to look at the screen again, once, before asking about it.
+    ///
+    /// An act that seemed to change nothing may only be slow. A link that
+    /// starts a network call leaves the old page up, quiet from just after
+    /// the click, until the new one arrives, so the watch after acting can
+    /// call it dead while it is on its way. Measured on GitHub: the Issues
+    /// tab was tapped, judged to have done nothing in 627ms, and the question
+    /// asked about the old page waited five minutes for an answer.
+    ///
+    /// True once after an act that changed nothing, whatever the look finds,
+    /// and not again until the screen has moved.
+    pub fn look_again(&mut self) -> bool {
+        self.ineffective > 0 && !core::mem::replace(&mut self.looked_again, true)
+    }
+
     /// Remember an act as done, whatever came of it.
     fn did(&mut self, did: &str) {
         self.repeating = if self.last_did.as_deref() == Some(did) {

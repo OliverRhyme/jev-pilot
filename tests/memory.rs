@@ -321,3 +321,51 @@ fn putting_away_a_keyboard_that_was_already_away_counts_as_sent() {
     memory.arrive(1);
     assert!(memory.would_repeat("Put the keyboard away"));
 }
+
+#[test]
+fn patience_grows_with_each_act_that_changed_nothing_and_resets_when_the_screen_moves() {
+    let mut memory = Memory::new();
+    assert_eq!(memory.patience(), 1);
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Continue"));
+    assert_eq!(memory.patience(), 2);
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Continue"));
+    assert_eq!(memory.patience(), 3);
+    memory.arrive(1);
+    memory.end(moved("Tapped Continue"));
+    assert_eq!(memory.patience(), 1);
+}
+
+#[test]
+fn the_run_may_scroll_towards_a_covered_row_until_an_act_changes_nothing() {
+    let mut memory = Memory::new();
+    assert!(memory.may_scroll());
+    memory.arrive(1);
+    memory.end(unmoved("Scrolled Down"));
+    assert!(!memory.may_scroll());
+    memory.arrive(1);
+    memory.end(moved("Tapped Back"));
+    assert!(memory.may_scroll());
+}
+
+#[test]
+fn a_screen_is_looked_at_again_once_after_an_act_that_seemed_to_do_nothing() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    assert!(!memory.look_again(), "nothing has seemed to do nothing yet");
+    memory.end(moved("Tapped Issues"));
+    memory.arrive(2);
+    memory.end(unmoved("Tapped Issues"));
+    memory.arrive(2);
+    assert!(memory.look_again());
+    assert!(!memory.look_again(), "once");
+    memory.end(unmoved("Tapped Pull requests"));
+    memory.arrive(2);
+    assert!(!memory.look_again(), "not again until the screen has moved");
+    memory.end(moved("Tapped Back"));
+    memory.arrive(3);
+    memory.end(unmoved("Tapped Issues"));
+    memory.arrive(3);
+    assert!(memory.look_again());
+}

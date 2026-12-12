@@ -1670,20 +1670,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 });
             }
 
-            // An action that seemed to change nothing may only be slow. A
-            // link that starts a network call leaves the old page up, quiet
-            // from just after the click, until the new one arrives, so the
-            // watch after acting can call it dead while it is on its way.
-            // Before asking about what may be the old screen, look again once,
-            // as patiently as a second try of the action would.
-            //
-            // Measured on GitHub: the Issues tab was tapped, judged to have
-            // done nothing in 627ms, and the question asked about the old
-            // page waited five minutes for an answer.
+            // Before asking about what may be the old screen, after an act that
+            // seemed to change nothing, look again once, as patiently as a
+            // second try of the act would.
             let arrived_late = matches!(decided, Err(Indecision::TooUncertain { .. }))
-                && memory.ineffective > 0
-                && !core::mem::replace(&mut memory.looked_again, true)
-                && self.settled_on_a_new_screen(snapshot.fingerprint(), memory.ineffective + 1)?;
+                && memory.look_again()
+                && self.settled_on_a_new_screen(snapshot.fingerprint(), memory.patience())?;
             if arrived_late {
                 memory.end(Ended::ArrivedLate);
                 self.report(&told, &timing, Some(&Act::Wait), false);
@@ -1901,7 +1893,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     previous.as_deref(),
                     &recent,
                 ),
-                memory.ineffective == 0,
+                memory.may_scroll(),
             )?;
             let did = self
                 .secret_shown
@@ -1970,20 +1962,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // like an unchanged screen. Wait for it to move instead of
                     // for a fixed time, so a quick transition costs a moment
                     // and a slow one is still waited out.
-                    // Patience grows with each action that changed nothing.
-                    // A button backed by a network call shows no change and
-                    // emits no events while the call is in flight, so every
-                    // signal available agrees — correctly — that the screen
-                    // has not moved, and the only thing separating "not yet"
-                    // from "never" is how long the run is willing to wait.
-                    //
-                    // Measured: Continue tapped five times on a transfer
-                    // form, the run stopped for want of progress, and the
-                    // summary appeared afterwards. Costs nothing when
-                    // actions work, because then this is always the first
-                    // attempt.
-                    let moved = self
-                        .settled_on_a_new_screen(snapshot.fingerprint(), memory.ineffective + 1)?;
+                    // Patience grows with each act that changed nothing.
+                    let moved =
+                        self.settled_on_a_new_screen(snapshot.fingerprint(), memory.patience())?;
                     timing.settled_ms = elapsed_ms(acting);
                     // What the device saw the command do, which the screen
                     // alone cannot say: a tap refused because a banner sat
