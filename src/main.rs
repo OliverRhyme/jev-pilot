@@ -31,7 +31,7 @@ use jev_pilot::{
     device::adb::{Adb, AdbDevice},
     device::helper::BUNDLED,
     pilot::{Impasse, Pilot, Writing},
-    platform::{Android, Platform},
+    platform::Platform,
     snapshot::Snapshot,
 };
 use std::path::PathBuf;
@@ -253,7 +253,7 @@ fn observe(named: Option<&str>) -> Result<(), Box<dyn core::error::Error>> {
         if screen.keyboard_open() { "up" } else { "down" }
     );
     println!("app     : {}", screen.app().unwrap_or("unknown"));
-    print_screen(&screen, &Android);
+    print_screen(&screen, device.platform());
     Ok(())
 }
 
@@ -352,7 +352,7 @@ fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
         None => println!("screens: accessibility helper"),
         Some(why) => println!("screens: uiautomator CLI ({why})"),
     }
-    drive(device, &Android, key, request, &[], |device| {
+    drive(device, key, request, &[], |device| {
         // Said at the end as well as the start: a run can lose the helper
         // part way through, and the reason is the only account of why it
         // went slow.
@@ -375,7 +375,6 @@ fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
 /// what only this kind of device can say once the run is over.
 fn drive<D>(
     device: D,
-    platform: &dyn Platform,
     key: ApiKey,
     request: cli::RunRequest,
     urls: &[Box<str>],
@@ -433,7 +432,7 @@ where
     let writing = Rc::clone(&desk);
     let recording = Rc::clone(&desk);
 
-    let mut pilot = Pilot::new(device, judge, platform)
+    let mut pilot = Pilot::new(device, judge)
         .with_floors(floors)
         .about(app)
         .confirming(accept)
@@ -755,7 +754,7 @@ mod web {
         println!("read by : DevTools Protocol");
         println!("took    : {}ms", started.elapsed().as_millis());
         println!("tab     : {}", screen.url().unwrap_or("unknown"));
-        print_screen(&screen, &platform_for(target));
+        print_screen(&screen, session.platform());
         Ok(())
     }
 
@@ -778,14 +777,7 @@ mod web {
         if let Some(tab) = session.describe_tab() {
             println!("tab    : {tab}");
         }
-        drive(
-            session,
-            &platform_for(target),
-            key,
-            request,
-            &target.urls,
-            |_| {},
-        )
+        drive(session, key, request, &target.urls, |_| {})
     }
 }
 

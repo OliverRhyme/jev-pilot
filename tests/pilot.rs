@@ -1,10 +1,11 @@
 //! The loop: observe, judge, act, repeat.
 
 use jev_pilot::act::{Direction, Indecision, Outcome};
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Confidence;
 use jev_pilot::pilot::{Ending, Judge, Pilot};
-use jev_pilot::platform::{Android, Platform};
+use jev_pilot::platform::Android;
+use jev_pilot::platform::Platform;
 use jev_pilot::snapshot::Snapshot;
 use jev_pilot::step::{StepAnswers, StepQuestions};
 use std::convert::Infallible;
@@ -25,6 +26,9 @@ struct Fake {
 
 impl Device for Fake {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let mut screen = Android.parse_hierarchy(SETTINGS).expect("fixture parses");
         if !self.inert {
@@ -34,10 +38,75 @@ impl Device for Fake {
         }
         Ok(screen)
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
+}
+
+/// A phone with no Back button, as iOS has none.
+struct Backless(Fake);
+
+/// The operations of a phone that has no Back button.
+struct NoBack;
+
+impl Platform for NoBack {
+    fn name(&self) -> &'static str {
+        "No back"
+    }
+    fn operations(&self) -> &'static [jev_pilot::act::Operation] {
+        use jev_pilot::act::Operation;
+        &[
+            Operation::Tap,
+            Operation::Wait,
+            Operation::Done,
+            Operation::Blocked,
+        ]
+    }
+}
+
+impl Device for Backless {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &NoBack
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        self.0.observe()
+    }
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
+        self.0.perform(command)
+    }
+}
+
+/// What a run offers comes from the device it drives: a device without Back
+/// is never offered it, with no platform named beside it.
+#[test]
+fn a_run_offers_only_what_its_device_says() {
+    struct Asked(std::rc::Rc<std::cell::RefCell<Vec<serde_json::Value>>>);
+    impl Judge for Asked {
+        type Error = Infallible;
+        fn evaluate(
+            &self,
+            state: serde_json::Value,
+            questions: &StepQuestions<'_>,
+        ) -> Result<StepAnswers, Infallible> {
+            self.0.borrow_mut().push(serde_json::json!({
+                "state": state,
+                "operation": serde_json::to_value(&questions.operation).expect("serializes"),
+            }));
+            Ok(serde_json::from_value(answer("done", None, 0.99, 0.97)).expect("parses"))
+        }
+    }
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut pilot = Pilot::new(Backless(Fake::default()), Asked(std::rc::Rc::clone(&asked)));
+
+    pilot.pursue("Turn on Wi-Fi").expect("the run completes");
+
+    let first = &asked.borrow()[0];
+    let offered = first["operation"].to_string();
+    assert!(offered.contains("\"wait\""), "{offered}");
+    assert!(!offered.contains("\"back\""), "{offered}");
+    assert_eq!(first["state"]["platform"], "No back");
 }
 
 /// A judge that replies from a script, so the loop is tested without a model.
@@ -89,7 +158,6 @@ fn the_loop_acts_then_stops_when_the_goal_is_reached() {
             answer("tap", Some("A3"), 0.99, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     );
 
     let ending = pilot.pursue("Turn on Wi-Fi").expect("the run completes");
@@ -107,7 +175,6 @@ fn the_loop_stops_rather_than_acting_on_an_uncertain_answer() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted::new(vec![answer("tap", Some("A8"), 0.51, 0.02)]),
-        &Android,
     )
     .requiring(Confidence::new(0.6).expect("valid floor"));
 
@@ -132,7 +199,7 @@ fn the_loop_stops_rather_than_acting_on_an_uncertain_answer() {
 fn the_loop_gives_up_after_its_step_limit() {
     // One more than the limit: the last pass looks, and finds the goal unmet.
     let turns = vec![answer("scroll_down", None, 0.99, 0.02); 4];
-    let mut pilot = Pilot::new(Fake::default(), Scripted::new(turns), &Android).limited_to(3);
+    let mut pilot = Pilot::new(Fake::default(), Scripted::new(turns)).limited_to(3);
 
     let ending = pilot
         .pursue("Something unreachable")
@@ -162,7 +229,6 @@ fn a_run_stops_repeating_an_action_that_changes_nothing() {
             ..Fake::default()
         },
         Scripted::new(turns),
-        &Android,
     )
     .limited_to(12);
 
@@ -200,7 +266,7 @@ fn each_step_is_told_what_the_previous_step_did() {
         ]),
     };
 
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android);
+    let mut pilot = Pilot::new(Fake::default(), judge);
     pilot.pursue("Turn on Wi-Fi").expect("the run completes");
 
     let states = seen.borrow();
@@ -242,7 +308,6 @@ fn waiting_reaches_the_device_instead_of_spinning_the_loop() {
             answer("wait", None, 0.99, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     );
 
     pilot
@@ -270,7 +335,6 @@ fn a_step_resolved_by_escalation_is_reported_with_the_act_it_performed() {
             answer("tap", Some("A3"), 0.10, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     )
     .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid floor"))
     .escalating_to(|_: &jev_pilot::pilot::Impasse<'_>| {
@@ -302,7 +366,6 @@ fn a_verdict_ends_the_run_even_when_the_guard_does_not_agree() {
         Fake::default(),
         // goal_met stays low: only the chosen operation says to stop.
         Scripted::new(vec![answer("done", None, 0.99, 0.05)]),
-        &Android,
     );
 
     let ending = pilot
@@ -322,7 +385,6 @@ fn declaring_the_goal_unreachable_ends_the_run() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted::new(vec![answer("blocked", None, 0.99, 0.05)]),
-        &Android,
     );
 
     assert_eq!(
@@ -342,6 +404,9 @@ struct Wandered {
 
 impl Device for Wandered {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let raw = if self.performed.is_empty() {
             SETTINGS
@@ -350,9 +415,9 @@ impl Device for Wandered {
         };
         Ok(Android.parse_hierarchy(raw).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -371,7 +436,7 @@ fn a_run_that_has_left_its_app_is_told_so_and_offered_the_way_back() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Wandered::default(), judge, &Android);
+    let mut pilot = Pilot::new(Wandered::default(), judge);
 
     pilot
         .pursue("open wifi settings")
@@ -410,7 +475,7 @@ fn the_home_launcher_is_never_the_app_a_goal_is_about() {
         ]),
     };
     // Starts on the launcher, and is in Settings from the first tap onward.
-    let mut pilot = Pilot::new(Arrived::default(), judge, &Android);
+    let mut pilot = Pilot::new(Arrived::default(), judge);
 
     pilot
         .pursue("open wifi settings")
@@ -433,6 +498,9 @@ struct Arrived {
 
 impl Device for Arrived {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let raw = if self.performed.is_empty() {
             LAUNCHER
@@ -441,9 +509,9 @@ impl Device for Arrived {
         };
         Ok(Android.parse_hierarchy(raw).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
     fn home_screen_app(&mut self) -> Option<Box<str>> {
         Some("com.google.android.apps.nexuslauncher".into())
@@ -463,7 +531,7 @@ fn naming_the_app_brings_it_to_the_front_before_anything_is_judged() {
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
     let mut pilot =
-        Pilot::new(Arrived::default(), judge, &Android).about(Some("com.android.settings".into()));
+        Pilot::new(Arrived::default(), judge).about(Some("com.android.settings".into()));
 
     pilot.pursue("turn wifi on").expect("the run completes");
 
@@ -505,7 +573,7 @@ fn the_state_says_when_the_keyboard_is_covering_the_screen() {
         ]),
     };
     // `Fake` raises the keyboard on every other observation.
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android);
+    let mut pilot = Pilot::new(Fake::default(), judge);
 
     pilot.pursue("fill the form in").expect("the run completes");
 
@@ -524,7 +592,7 @@ fn the_state_carries_what_the_screen_says() {
         seen: std::rc::Rc::clone(&seen),
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
-    let mut pilot = Pilot::new(PinPad, judge, &Android);
+    let mut pilot = Pilot::new(PinPad, judge);
 
     pilot.pursue("enter the PIN").expect("the run completes");
 
@@ -539,13 +607,16 @@ struct PinPad;
 
 impl Device for PinPad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -573,7 +644,7 @@ fn a_screen_is_settled_when_it_stops_changing_not_when_it_starts() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(HalfBuilt::default(), judge, &Android);
+    let mut pilot = Pilot::new(HalfBuilt::default(), judge);
 
     pilot
         .pursue("get to the next screen")
@@ -609,7 +680,7 @@ fn a_screen_the_run_has_already_been_on_is_named_as_one() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Oscillating::default(), judge, &Android);
+    let mut pilot = Pilot::new(Oscillating::default(), judge);
 
     pilot.pursue("get somewhere").expect("it completes");
 
@@ -631,6 +702,9 @@ struct Oscillating {
 
 impl Device for Oscillating {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(if self.acts.is_multiple_of(2) {
             screen_of(&["Go Back", "Select a method"])
@@ -638,13 +712,13 @@ impl Device for Oscillating {
             screen_of(&["Go Back"])
         })
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         // Waiting is not one of the two screens taking turns, and the loop
         // waits of its own accord.
         if !matches!(command, Command::Settle) {
             self.acts += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -657,6 +731,9 @@ struct HalfBuilt {
 
 impl Device for HalfBuilt {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         if !self.acted {
             return Ok(screen_of(&["Go Back", "Select a method"]));
@@ -671,9 +748,9 @@ impl Device for HalfBuilt {
             screen_of(&["Go Back", "Continue"])
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.acted = true;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -718,7 +795,7 @@ fn a_run_is_told_when_it_keeps_doing_the_same_thing() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Validating::default(), judge, &Android);
+    let mut pilot = Pilot::new(Validating::default(), judge);
 
     pilot
         .pursue("continue past the form")
@@ -744,15 +821,18 @@ struct Validating {
 
 impl Device for Validating {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         // The amount is rewritten each time, so no two readings are alike and
         // nothing looks like standing still.
         let amount = format!("{}.0{}", 50, self.acts);
         Ok(screen_of(&["Go Back", &amount, "Continue"]))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.acts += 1;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -767,7 +847,7 @@ fn the_state_names_the_controls_the_screen_will_not_let_it_use() {
         seen: std::rc::Rc::clone(&seen),
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
-    let mut pilot = Pilot::new(HalfFilled, judge, &Android);
+    let mut pilot = Pilot::new(HalfFilled, judge);
 
     pilot.pursue("finish the form").expect("the run completes");
 
@@ -786,13 +866,16 @@ struct HalfFilled;
 
 impl Device for HalfFilled {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/disabled-continue.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -817,7 +900,7 @@ fn a_step_is_told_the_run_of_recent_actions_not_only_the_last() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Keypad::default(), judge, &Android);
+    let mut pilot = Pilot::new(Keypad::default(), judge);
 
     pilot.pursue("enter the code").expect("the run completes");
 
@@ -840,13 +923,16 @@ struct Keypad {
 
 impl Device for Keypad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let counted = format!("{} of 3 entered", self.pressed);
         Ok(screen_of(&["one", "two", "three", &counted]))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.pressed += 1;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -863,7 +949,7 @@ impl Device for Keypad {
 #[test]
 fn a_screen_that_changes_and_changes_back_has_not_moved() {
     let judge = Scripted::new(vec![answer("tap", Some("A2"), 0.99, 0.02); 30]);
-    let mut pilot = Pilot::new(Bouncing::default(), judge, &Android);
+    let mut pilot = Pilot::new(Bouncing::default(), judge);
 
     let ending = pilot
         .pursue("get past the form")
@@ -895,6 +981,9 @@ struct Bouncing {
 
 impl Device for Bouncing {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.since_acting += 1;
         // The first reading after acting catches the screen it moved to.
@@ -905,9 +994,9 @@ impl Device for Bouncing {
             screen_of(&["Go Back", "Continue"])
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.since_acting = 0;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -925,7 +1014,7 @@ fn a_launched_app_is_waited_for_until_it_has_drawn_something() {
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97); 4]),
     };
     let mut pilot =
-        Pilot::new(SlowToDraw::default(), judge, &Android).about(Some("com.example.wallet".into()));
+        Pilot::new(SlowToDraw::default(), judge).about(Some("com.example.wallet".into()));
 
     pilot.pursue("do the thing").expect("the run completes");
 
@@ -953,6 +1042,9 @@ struct SlowToDraw {
 
 impl Device for SlowToDraw {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         Ok(match self.reads {
@@ -966,8 +1058,8 @@ impl Device for SlowToDraw {
             _ => screen_of(&["Go Back", "Continue"]).in_app(Some("com.example.wallet".into())),
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
     fn home_screen_app(&mut self) -> Option<Box<str>> {
         Some("com.example.launcher".into())
@@ -987,7 +1079,7 @@ fn a_device_that_can_say_it_is_quiet_is_believed() {
         answer("tap", Some("A2"), 0.99, 0.02),
         answer("done", None, 0.99, 0.97),
     ]);
-    let mut pilot = Pilot::new(Quietening::default(), judge, &Android);
+    let mut pilot = Pilot::new(Quietening::default(), judge);
 
     pilot.pursue("tap the thing").expect("the run completes");
 
@@ -1010,6 +1102,9 @@ struct Quietening {
 
 impl Device for Quietening {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         let rows: &[&str] = if self.acted {
@@ -1019,9 +1114,9 @@ impl Device for Quietening {
         };
         Ok(screen_of(rows).quiet_for(Some(400)))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.acted = true;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1047,7 +1142,6 @@ fn repeating_is_counted_even_when_the_screen_never_moves() {
             ..Fake::default()
         },
         judge,
-        &Android,
     );
 
     let _ = pilot.pursue("tap the same thing");
@@ -1088,7 +1182,6 @@ fn an_action_that_changes_nothing_is_given_longer_the_next_time() {
             answer("tap", Some("A4"), 0.99, 0.02),
             answer("tap", Some("A5"), 0.99, 0.02),
         ]),
-        &Android,
     );
 
     let began = std::time::Instant::now();
@@ -1126,7 +1219,7 @@ fn closing_a_keyboard_that_has_already_closed_does_nothing() {
         answer("close_keyboard", None, 0.99, 0.02),
         answer("done", None, 0.99, 0.97),
     ]);
-    let mut pilot = Pilot::new(Closing::default(), judge, &Android);
+    let mut pilot = Pilot::new(Closing::default(), judge);
 
     pilot
         .pursue("put the keyboard away")
@@ -1149,13 +1242,16 @@ struct Closing {
 
 impl Device for Closing {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         Ok(screen_of(&["Go Back", "Continue"]).with_keyboard_open(self.reads == 1))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1175,7 +1271,6 @@ fn an_action_that_changed_nothing_is_waited_out_rather_than_repeated() {
             ..Fake::default()
         },
         Scripted::new(vec![answer("tap", Some("A2"), 0.99, 0.02); 6]),
-        &Android,
     );
 
     let _ = pilot.pursue("tap the same thing");
@@ -1225,7 +1320,7 @@ fn a_screen_offering_a_single_row_is_looked_at_again_before_acting() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Unfurling::default(), judge, &Android);
+    let mut pilot = Pilot::new(Unfurling::default(), judge);
 
     pilot
         .pursue("choose an account")
@@ -1249,6 +1344,9 @@ struct Unfurling {
 
 impl Device for Unfurling {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         Ok(if self.reads == 1 {
@@ -1257,9 +1355,9 @@ impl Device for Unfurling {
             screen_of(&["Dismiss", "Current account", "Savings account"])
         })
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1279,7 +1377,6 @@ fn waiting_does_not_count_towards_getting_nowhere() {
             ..Fake::default()
         },
         judge,
-        &Android,
     );
 
     let ending = pilot.pursue("press the key").expect("the run completes");
@@ -1307,7 +1404,6 @@ fn a_run_can_say_how_many_actions_it_took() {
     let mut idle = Pilot::new(
         Fake::default(),
         Scripted::new(vec![answer("done", None, 0.99, 0.97)]),
-        &Android,
     );
     let ending = idle.pursue("Open the article").expect("the run completes");
     assert!(
@@ -1322,7 +1418,6 @@ fn a_run_can_say_how_many_actions_it_took() {
             answer("tap", Some("A3"), 0.99, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     );
     busy.pursue("Open the article").expect("the run completes");
     assert_eq!(busy.actions_taken(), 1);
@@ -1344,7 +1439,7 @@ fn quiet_from_before_the_action_is_not_taken_as_its_result() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Slow::default(), judge, &Android);
+    let mut pilot = Pilot::new(Slow::default(), judge);
 
     pilot.pursue("continue").expect("the run completes");
 
@@ -1364,6 +1459,9 @@ struct Slow {
 
 impl Device for Slow {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let arrived = self.since_action.is_some_and(|reads| reads >= 4);
         if let Some(reads) = self.since_action.as_mut() {
@@ -1375,9 +1473,9 @@ impl Device for Slow {
             screen_of(&["Go Back", "Continue"]).quiet_for(Some(5_000))
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.since_action = Some(0);
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1399,7 +1497,7 @@ fn a_run_given_steps_asks_each_step_about_them() {
         }
     }
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let mut pilot = Pilot::new(Fake::default(), Asked(std::rc::Rc::clone(&asked)), &Android)
+    let mut pilot = Pilot::new(Fake::default(), Asked(std::rc::Rc::clone(&asked)))
         .following(["Open Network and Internet", "Turn on Wi-Fi"]);
 
     pilot.pursue("Turn on Wi-Fi").expect("the run completes");
@@ -1418,17 +1516,20 @@ struct DigitPad {
 
 impl Device for DigitPad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let count = format!("{} digits entered", self.entered);
         Ok(screen_of(&[
             "Go Back", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "DEL", &count,
         ]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.entered += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1447,7 +1548,7 @@ fn a_run_entering_keys_is_told_which_key_comes_next() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(DigitPad::default(), judge, &Android).entering_keys("246");
+    let mut pilot = Pilot::new(DigitPad::default(), judge).entering_keys("246");
 
     pilot.pursue("enter the PIN").expect("the run completes");
 
@@ -1466,7 +1567,7 @@ fn a_screen_without_the_keys_is_told_nothing_about_them() {
         seen: std::rc::Rc::clone(&seen),
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android).entering_keys("246");
+    let mut pilot = Pilot::new(Fake::default(), judge).entering_keys("246");
 
     pilot.pursue("open settings").expect("the run completes");
 
@@ -1496,12 +1597,8 @@ fn a_run_entering_keys_points_its_questions_at_the_next_key() {
         }
     }
     let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let mut pilot = Pilot::new(
-        DigitPad::default(),
-        Asked(std::rc::Rc::clone(&asked)),
-        &Android,
-    )
-    .entering_keys("246");
+    let mut pilot =
+        Pilot::new(DigitPad::default(), Asked(std::rc::Rc::clone(&asked))).entering_keys("246");
 
     pilot.pursue("enter the PIN").expect("the run completes");
 
@@ -1527,6 +1624,9 @@ struct Reformatting {
 
 impl Device for Reformatting {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         use jev_pilot::snapshot::{Bounds, Element};
         self.reads += 1;
@@ -1547,11 +1647,11 @@ impl Device for Reformatting {
         ])
         .expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.taps += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1568,7 +1668,6 @@ fn a_button_is_not_pressed_again_because_a_field_reformatted_itself() {
             answer("tap", Some("A2"), 0.99, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     );
 
     pilot
@@ -1592,7 +1691,7 @@ fn a_recorded_judge_keeps_each_request_as_it_was_sent() {
         ]),
         dir.clone(),
     );
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android);
+    let mut pilot = Pilot::new(Fake::default(), judge);
 
     pilot.pursue("Turn on Wi-Fi").expect("the run completes");
 
@@ -1618,7 +1717,7 @@ fn the_state_says_what_an_open_keyboard_covers() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android);
+    let mut pilot = Pilot::new(Fake::default(), judge);
 
     pilot.pursue("fill the form in").expect("the run completes");
 
@@ -1642,7 +1741,6 @@ fn an_uncertain_step_right_after_the_screen_moved_looks_again_before_asking() {
             answer("tap", Some("A3"), 0.10, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     )
     .requiring(Confidence::new(0.6).expect("valid"))
     .escalating_to(|_: &jev_pilot::pilot::Impasse<'_>| {
@@ -1668,6 +1766,9 @@ struct ResetLogin {
 
 impl Device for ResetLogin {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         use jev_pilot::snapshot::{Bounds, Element};
         let filled = !self.typed.is_empty();
@@ -1687,11 +1788,11 @@ impl Device for ResetLogin {
         ])
         .expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if let Command::TypeText { text, .. } = command {
             self.typed.push(text.to_string());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1705,7 +1806,7 @@ fn the_state_names_empty_fields_and_those_there_are_words_for() {
         seen: std::rc::Rc::clone(&seen),
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
-    let mut pilot = Pilot::new(ResetLogin::default(), judge, &Android).supplying(["password"]);
+    let mut pilot = Pilot::new(ResetLogin::default(), judge).supplying(["password"]);
 
     pilot.pursue("log in").expect("the run completes");
 
@@ -1737,7 +1838,6 @@ fn an_unsure_step_fills_the_one_empty_field_it_has_words_for() {
             answer("tap", Some("A2"), 0.20, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     )
     .requiring(Confidence::new(0.6).expect("valid"))
     .supplying(["password"])
@@ -1759,10 +1859,13 @@ struct ProtectedLogin(ResetLogin);
 
 impl Device for ProtectedLogin {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(self.0.observe()?.with_protected(vec![true, false]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.0.perform(command)
     }
 }
@@ -1780,7 +1883,7 @@ fn what_was_typed_into_a_protected_field_is_not_repeated() {
             answer("done", None, 0.99, 0.97),
         ]),
     };
-    let mut pilot = Pilot::new(ProtectedLogin::default(), judge, &Android)
+    let mut pilot = Pilot::new(ProtectedLogin::default(), judge)
         .requiring(Confidence::new(0.6).expect("valid"))
         .supplying(["password"])
         .escalating_to(|_: &jev_pilot::pilot::Impasse<'_>| Ok::<_, Infallible>(Resolution::Stop))
@@ -1802,12 +1905,15 @@ struct LoggingIn;
 
 impl Device for LoggingIn {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(screen_of(&["Forgot your password?"])
             .offering_but_refusing(vec!["Logging in...".into()]))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -1823,7 +1929,7 @@ fn the_state_says_when_the_app_is_still_working() {
         seen: std::rc::Rc::clone(&seen),
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
-    let mut pilot = Pilot::new(LoggingIn, judge, &Android);
+    let mut pilot = Pilot::new(LoggingIn, judge);
     pilot.pursue("log in").expect("the run completes");
     let said = seen.borrow()[0]["in_progress"].to_string();
     assert!(said.contains("Logging in..."), "{said}");
@@ -1833,7 +1939,7 @@ fn the_state_says_when_the_app_is_still_working() {
         seen: std::rc::Rc::clone(&seen),
         turns: std::cell::RefCell::new(vec![answer("done", None, 0.99, 0.97)]),
     };
-    let mut pilot = Pilot::new(Fake::default(), judge, &Android);
+    let mut pilot = Pilot::new(Fake::default(), judge);
     pilot.pursue("open settings").expect("the run completes");
     assert!(seen.borrow()[0].get("in_progress").is_none());
 }
@@ -1850,7 +1956,6 @@ fn a_run_whose_last_step_reached_the_goal_ends_achieved() {
             answer("tap", Some("A3"), 0.99, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     )
     .limited_to(1);
 
@@ -1873,7 +1978,6 @@ fn a_run_whose_last_step_did_not_reach_the_goal_runs_out() {
             answer("tap", Some("A3"), 0.99, 0.02),
             answer("tap", Some("A3"), 0.99, 0.02),
         ]),
-        &Android,
     )
     .limited_to(1);
 
@@ -1888,9 +1992,9 @@ fn a_run_whose_last_step_did_not_reach_the_goal_runs_out() {
 mod browser {
     use super::{Recording, Scripted, answer};
     use jev_pilot::act::{DialogReply, Operation, Outcome};
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Ending, Pilot, Writing};
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{
         Bounds, Dialog, DialogKind, Element, NodeKey, Snapshot, Tab, TabKey,
     };
@@ -1920,9 +2024,6 @@ mod browser {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
 
@@ -1957,6 +2058,9 @@ mod browser {
 
     impl Device for Browser {
         type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Web
+        }
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             // The same screen read again is a fresh snapshot of it.
             let index = self.performed.len().min(self.screens.len() - 1);
@@ -1974,13 +2078,10 @@ mod browser {
             );
             Ok(again)
         }
-        fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+        fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
+            let said = self.outcomes.get(self.performed.len()).copied().flatten();
             self.performed.push(command.clone());
-            Ok(())
-        }
-        fn outcome(&mut self) -> Option<Box<str>> {
-            let index = self.performed.len().checked_sub(1)?;
-            self.outcomes.get(index).copied().flatten().map(Box::from)
+            Ok(said.map_or(Performed::Done, |words| Performed::Said(words.into())))
         }
     }
 
@@ -2032,7 +2133,6 @@ mod browser {
                 answer("navigate", None, 0.99, 0.5),
                 answer("done", None, 0.99, 0.97),
             ]),
-            &Web,
         )
         .navigating_to(["https://example.test/other"]);
 
@@ -2070,7 +2170,7 @@ mod browser {
                 answer("done", None, 0.99, 0.97),
             ]),
         };
-        let mut pilot = Pilot::new(Browser::new([under, after], vec![None]), judge, &Web);
+        let mut pilot = Pilot::new(Browser::new([under, after], vec![None]), judge);
 
         let ending = pilot.pursue("Keep the draft").expect("the run completes");
 
@@ -2106,7 +2206,6 @@ mod browser {
                 answer("accept_dialog", None, 0.99, 0.1),
                 answer("done", None, 0.99, 0.97),
             ]),
-            &Web,
         )
         .writing_with(
             move |request: &Writing<'_>| -> Result<Box<str>, Infallible> {
@@ -2155,7 +2254,6 @@ mod browser {
                 vec![Some("the tap was not made: a cookie banner covers it")],
             ),
             judge,
-            &Web,
         )
         .watching(move |step| log.borrow_mut().push(step.outcome.clone()));
 
@@ -2185,6 +2283,9 @@ mod browser {
         }
         impl Device for Pages {
             type Error = Infallible;
+            fn platform(&self) -> &dyn Platform {
+                &Web
+            }
             fn observe(&mut self) -> Result<Snapshot, Infallible> {
                 let shown = &self.screens[self.taps.min(self.screens.len() - 1)];
                 Ok(
@@ -2193,11 +2294,11 @@ mod browser {
                         .at_url(shown.url().map(Box::from)),
                 )
             }
-            fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+            fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
                 if matches!(command, Command::Tap(_)) {
                     self.taps += 1;
                 }
-                Ok(())
+                Ok(Performed::Done)
             }
         }
         let screens = [
@@ -2217,7 +2318,7 @@ mod browser {
             taps: 0,
             screens: screens.into(),
         };
-        let mut pilot = Pilot::new(pages, judge, &Web)
+        let mut pilot = Pilot::new(pages, judge)
             .watching(move |step| log.borrow_mut().push(step.url.map(str::to_owned)));
 
         pilot.pursue("Check out").expect("the run completes");
@@ -2247,7 +2348,6 @@ mod browser {
                 answer("tap", Some("A1"), 0.99, 0.1),
                 answer("done", None, 0.99, 0.97),
             ]),
-            &Web,
         );
 
         pilot.pursue("Open it").expect("the run completes");
@@ -2273,6 +2373,9 @@ struct Fetching {
 
 impl Device for Fetching {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let since = self
             .tapped
@@ -2283,11 +2386,11 @@ impl Device for Fetching {
             None => screen_of(&["Code", "Issues"]).quiet_for(Some(5_000)),
         })
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) && self.tapped.is_none() {
             self.tapped = Some(std::time::Instant::now());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -2310,7 +2413,7 @@ fn an_unsure_step_after_an_action_that_seemed_to_do_nothing_looks_again_before_a
         ]),
     };
     let asking = std::rc::Rc::clone(&asked);
-    let mut pilot = Pilot::new(Fetching::default(), judge, &Android)
+    let mut pilot = Pilot::new(Fetching::default(), judge)
         .requiring(Confidence::new(0.6).expect("valid"))
         .escalating_to(move |_: &Impasse<'_>| {
             asking.set(true);
@@ -2339,17 +2442,20 @@ struct RefusesFirstTap {
 
 impl Device for RefusesFirstTap {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(screen_of(&["Unstar", "1 star"]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.taps += 1;
+            if self.taps == 1 {
+                return Ok(Performed::Refused("the tap was not made: covered".into()));
+            }
         }
-        Ok(())
-    }
-    fn refused(&mut self) -> bool {
-        self.taps == 1
+        Ok(Performed::Done)
     }
 }
 
@@ -2366,7 +2472,6 @@ fn a_refused_action_chosen_again_is_tried_again() {
             answer("tap", Some("A1"), 0.9, 0.2),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     );
 
     let ending = pilot
@@ -2396,7 +2501,6 @@ fn a_refused_step_is_recorded_as_not_acted() {
             answer("tap", Some("A1"), 0.9, 0.2),
             answer("done", None, 0.99, 0.97),
         ]),
-        &Android,
     )
     .watching(move |step| log.borrow_mut().push(step.acted));
 

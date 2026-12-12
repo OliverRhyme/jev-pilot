@@ -132,9 +132,10 @@ fn the_question_marks_the_rows_that_are_covered() {
 fn words_given_with_an_answer_are_the_words_typed() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        use jev_pilot::device::{Command, Device};
+        use jev_pilot::device::{Command, Device, Performed};
         use jev_pilot::pilot::{Impasse, Judge, Pilot, Writing};
         use jev_pilot::platform::Android;
+        use jev_pilot::platform::Platform;
         use jev_pilot::snapshot::{Bounds, Element, Snapshot};
         use jev_pilot::step::{StepAnswers, StepQuestions};
         use std::rc::Rc;
@@ -142,6 +143,9 @@ fn words_given_with_an_answer_are_the_words_typed() {
         struct Form(Vec<Command>);
         impl Device for Form {
             type Error = std::convert::Infallible;
+            fn platform(&self) -> &dyn Platform {
+                &Android
+            }
             fn observe(&mut self) -> Result<Snapshot, Self::Error> {
                 Ok(Snapshot::new(vec![Element {
                     label: "Amount".into(),
@@ -156,9 +160,9 @@ fn words_given_with_an_answer_are_the_words_typed() {
                 }])
                 .expect("a screen"))
             }
-            fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+            fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
                 self.0.push(command.clone());
-                Ok(())
+                Ok(Performed::Done)
             }
         }
         struct Unsure(std::cell::Cell<bool>);
@@ -198,14 +202,10 @@ fn words_given_with_an_answer_are_the_words_typed() {
         });
         let desk = Rc::new(desk);
         let (choosing, writing) = (Rc::clone(&desk), Rc::clone(&desk));
-        let mut pilot = Pilot::new(
-            Form(Vec::new()),
-            Unsure(std::cell::Cell::new(false)),
-            &Android,
-        )
-        .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid"))
-        .escalating_to(move |impasse: &Impasse<'_>| choosing.choose(impasse))
-        .writing_with(move |request: &Writing<'_>| writing.compose(request));
+        let mut pilot = Pilot::new(Form(Vec::new()), Unsure(std::cell::Cell::new(false)))
+            .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid"))
+            .escalating_to(move |impasse: &Impasse<'_>| choosing.choose(impasse))
+            .writing_with(move |request: &Writing<'_>| writing.compose(request));
         let _ = pilot.pursue("Send 50");
         let typed = pilot.device().0.iter().find_map(|command| match command {
             Command::TypeText { text, .. } => Some(text.to_string()),
@@ -349,9 +349,9 @@ fn a_phones_question_says_nothing_of_tabs_or_addresses() {
 #[test]
 fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     use jev_pilot::act::{DialogReply, Operation};
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Pilot, Writing};
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{Bounds, Dialog, DialogKind, Element, Snapshot};
     use jev_pilot::step::{StepAnswers, StepQuestions};
     use std::rc::Rc;
@@ -370,13 +370,13 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
                 Operation::Blocked,
             ]
         }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
-        }
     }
     struct Page(Vec<Command>);
     impl Device for Page {
         type Error = std::convert::Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Web
+        }
         fn observe(&mut self) -> Result<Snapshot, Self::Error> {
             let rows = ["Save", "Cancel"]
                 .iter()
@@ -404,9 +404,9 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
                 snapshot.with_keyboard_open(true)
             })
         }
-        fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+        fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
             self.0.push(command.clone());
-            Ok(())
+            Ok(Performed::Done)
         }
     }
     struct Accepts(std::cell::Cell<bool>);
@@ -439,7 +439,7 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     .expect("a desk");
     let desk = Rc::new(desk);
     let writing = Rc::clone(&desk);
-    let mut pilot = Pilot::new(Page(Vec::new()), Accepts(std::cell::Cell::new(false)), &Web)
+    let mut pilot = Pilot::new(Page(Vec::new()), Accepts(std::cell::Cell::new(false)))
         .writing_with(move |request: &Writing<'_>| writing.compose(request));
 
     pilot.pursue("Name the draft").expect("the run completes");

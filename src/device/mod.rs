@@ -20,6 +20,7 @@ pub mod host;
 pub mod link;
 
 use crate::act::{Act, DialogReply, Direction, Swipe, SystemAct};
+use crate::platform::Platform;
 use crate::snapshot::{NodeKey, Point, Snapshot, TabKey, TapError};
 
 /// A concrete instruction a device adapter can carry out.
@@ -167,12 +168,67 @@ fn keyed(snapshot: &Snapshot, handle: crate::snapshot::ElementRef) -> Option<Nod
     snapshot.node_key(handle).ok().flatten().cloned()
 }
 
+/// What came of a command the device accepted.
+///
+/// One value rather than separate questions asked after the command, because
+/// "refused" and "done, and here is what it did" are alternatives: a tap a
+/// browser refused at click time, on a page that then navigated anyway, was
+/// still never made, and the run has to hear the same story it acts on. A
+/// value returned by [`Device::perform`] also cannot be lost by an adapter that
+/// wraps another, as a separate method left to its default can.
+///
+/// An error is a different thing again: it ends the run, where a refusal is an
+/// outcome the run goes on from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Performed {
+    /// Carried out, with nothing to add to what the next reading shows.
+    Done,
+    /// Carried out, and the device saw what it did: a link that opened a new
+    /// tab, a dialog that appeared. The screen alone does not always say.
+    Said(Box<str>),
+    /// Never made: the device refused it when it came to making it, as a
+    /// browser refuses a tap on a row it finds covered or replaced, and why.
+    Refused(Box<str>),
+}
+
+impl Performed {
+    /// Whether the command was made at all.
+    ///
+    /// A refused command was never made, so choosing it again is not a
+    /// repeat, and it is not an action the run has taken.
+    #[must_use]
+    pub fn was_made(&self) -> bool {
+        !matches!(self, Self::Refused(_))
+    }
+
+    /// What the device said about the command, if anything: what it saw it
+    /// do, or why it refused. The pilot tells the judge, and records it in the
+    /// transcript.
+    #[must_use]
+    pub fn said(&self) -> Option<&str> {
+        match self {
+            Self::Done => None,
+            Self::Said(words) | Self::Refused(words) => Some(words),
+        }
+    }
+}
+
 /// A device the worker can observe and drive.
 ///
 /// Implemented by an adapter over `adb`, XCUITest, or a fake used in tests.
 pub trait Device {
     /// What can go wrong talking to this device.
     type Error: core::error::Error;
+
+    /// What this device is called and what it can be told to do.
+    ///
+    /// The device answers for its platform, rather than a caller pairing the
+    /// two, so a run cannot be given one device and another's gestures.
+    /// Required, not defaulted: a default would have to name a platform, and
+    /// an adapter that wraps another and forgot to pass this on would offer a
+    /// phone's Home button on a browser without a word.
+    fn platform(&self) -> &dyn Platform;
 
     /// Read the current screen.
     ///
@@ -181,11 +237,13 @@ pub trait Device {
     /// hierarchy cannot be read.
     fn observe(&mut self) -> Result<Snapshot, Self::Error>;
 
-    /// Carry out one command.
+    /// Carry out one command, and say what came of it.
     ///
     /// # Errors
     /// Returns [`Self::Error`] when the device rejects or fails the command.
-    fn perform(&mut self, command: &Command) -> Result<(), Self::Error>;
+    /// A command the device refused at the moment of making it is not an
+    /// error but [`Performed::Refused`]: the run goes on from it.
+    fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error>;
 
     /// Which application draws the home screen, when the device can say.
     ///
@@ -199,30 +257,5 @@ pub trait Device {
     /// returned for the same reason.
     fn home_screen_app(&mut self) -> Option<Box<str>> {
         None
-    }
-
-    /// What the last command did, as the device saw it.
-    ///
-    /// A tap that was refused, a link that opened a new tab and a click that
-    /// changed nothing look alike from the screen alone, and a run that cannot
-    /// tell them apart repeats what did not work. The pilot tells the judge, and
-    /// records it in the transcript.
-    ///
-    /// Defaulted to `None`: a phone has nothing to add to what its next
-    /// reading shows.
-    fn outcome(&mut self) -> Option<Box<str>> {
-        None
-    }
-
-    /// Whether the last command was refused rather than carried out, as a
-    /// browser refuses a tap on a row it finds covered or replaced at click
-    /// time.
-    ///
-    /// A refused command was never made, so choosing it again is not a
-    /// repeat, and it is not an action the run has taken.
-    ///
-    /// Defaulted to `false`: a phone carries out every command it accepts.
-    fn refused(&mut self) -> bool {
-        false
     }
 }

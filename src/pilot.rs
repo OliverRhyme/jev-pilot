@@ -8,7 +8,7 @@ use crate::act::{
     Act, Catalog, Consequence, Decision, DialogReply, Direction, Floors, Indecision, Operation,
     Outcome, SystemAct,
 };
-use crate::device::{Command, Device, command_for};
+use crate::device::{Command, Device, Performed, command_for};
 use crate::judgment::{Confidence, Criterion, Progress};
 use crate::platform::Platform;
 use crate::secret::{Name, NameError, Resolve, SecretValue, Typed, TypingError};
@@ -560,7 +560,6 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     judge: J,
     escalation: X,
     composer: C,
-    platform: &'p dyn Platform,
     floors: Floors,
     limit: u32,
     certainty: f64,
@@ -609,7 +608,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             judge: self.judge,
             escalation,
             composer: self.composer,
-            platform: self.platform,
             floors: self.floors,
             limit: self.limit,
             certainty: self.certainty,
@@ -641,7 +639,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             judge: self.judge,
             escalation: self.escalation,
             composer,
-            platform: self.platform,
             floors: self.floors,
             limit: self.limit,
             certainty: self.certainty,
@@ -662,15 +659,17 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     }
 }
 
-impl<'p, D: Device, J: Judge> Pilot<'p, D, J, Halt, Mute> {
+impl<D: Device, J: Judge> Pilot<'_, D, J, Halt, Mute> {
     /// Pair a device with something that can judge what to do next.
-    pub fn new(device: D, judge: J, platform: &'p dyn Platform) -> Self {
+    ///
+    /// What the run may offer comes from the device's own platform, so the
+    /// two cannot be mismatched here.
+    pub fn new(device: D, judge: J) -> Self {
         Self {
             device,
             judge,
             escalation: Halt,
             composer: Mute,
-            platform,
             floors: Floors::new(Confidence::ZERO),
             limit: Self::STEP_LIMIT,
             certainty: Self::CERTAINTY,
@@ -691,7 +690,7 @@ impl<'p, D: Device, J: Judge> Pilot<'p, D, J, Halt, Mute> {
     }
 }
 
-impl<D: fmt::Debug, J: fmt::Debug, X: fmt::Debug, C: fmt::Debug> fmt::Debug
+impl<D: Device + fmt::Debug, J: fmt::Debug, X: fmt::Debug, C: fmt::Debug> fmt::Debug
     for Pilot<'_, D, J, X, C>
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -700,7 +699,7 @@ impl<D: fmt::Debug, J: fmt::Debug, X: fmt::Debug, C: fmt::Debug> fmt::Debug
             .field("judge", &self.judge)
             .field("escalation", &self.escalation)
             .field("composer", &self.composer)
-            .field("platform", &self.platform.name())
+            .field("platform", &self.device.platform().name())
             .field("floors", &self.floors)
             .field("limit", &self.limit)
             .field("certainty", &self.certainty)
@@ -1188,11 +1187,14 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     /// reference at the last moment, and the words of an escaped literal in
     /// place of the escape.
     ///
-    /// Returns the secret typed, if one was, so what the device says about it
-    /// can be redacted and checked. The command holding the value is wiped as
+    /// Returns what the device made of the command, and the secret typed, if
+    /// one was, so what the device says about it can be redacted and checked. The command holding the value is wiped as
     /// soon as the device has it, and the device's own error is not kept:
     /// `adb` puts the text it was given in its errors.
-    fn perform_typing(&mut self, command: &Command) -> Result<TypedSecret, Failure<D, J, X, C>> {
+    fn perform_typing(
+        &mut self,
+        command: &Command,
+    ) -> Result<(Performed, TypedSecret), Failure<D, J, X, C>> {
         let words = match command {
             Command::TypeText { text, .. } | Command::Fill { text, .. } => Some(&**text),
             Command::Dialog(DialogReply::Accept { words: Some(words) }) => Some(&**words),
@@ -1200,19 +1202,19 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         };
         let parsed = words.map(crate::secret::parse);
         match parsed {
-            None => {
-                self.device.perform(command).map_err(RunError::Device)?;
-                Ok(None)
-            }
+            None => Ok((
+                self.device.perform(command).map_err(RunError::Device)?,
+                None,
+            )),
             Some(Ok(Typed::Literal(literal))) => {
-                if words == Some(&*literal) {
-                    self.device.perform(command).map_err(RunError::Device)?;
+                let performed = if words == Some(&*literal) {
+                    self.device.perform(command)
                 } else {
                     self.device
                         .perform(&with_text(command, literal.as_ref().into()))
-                        .map_err(RunError::Device)?;
                 }
-                Ok(None)
+                .map_err(RunError::Device)?;
+                Ok((performed, None))
             }
             Some(Ok(Typed::Secret(name))) => {
                 if matches!(command, Command::Dialog(_)) {
@@ -1222,10 +1224,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 let filled = with_text(command, value.expose().into());
                 let done = self.device.perform(&filled);
                 wipe(filled);
-                if done.is_err() {
+                let Ok(performed) = done else {
                     return Err(RunError::Secret(TypingError::Device { name }));
-                }
-                Ok(Some((name, value)))
+                };
+                Ok((performed, Some((name, value))))
             }
             Some(Err(bad)) => Err(RunError::Secret(TypingError::BadReference(bad))),
         }
@@ -1446,7 +1448,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 origin = Some(app.into());
             }
-            let mut catalog = Catalog::for_screen(&snapshot, self.platform)
+            let mut catalog = Catalog::for_screen(&snapshot, self.device.platform())
                 .returning_to(origin.as_deref())
                 .navigating_to(&self.destinations);
             if self.types {
@@ -1531,7 +1533,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .evaluate(
                     describe(
                         &catalog,
-                        self.platform,
+                        self.device.platform(),
                         &Standing {
                             previous: previous.as_deref(),
                             app: snapshot.app(),
@@ -1931,10 +1933,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
-                    let typed = self.perform_typing(&command)?;
+                    let (performed, typed) = self.perform_typing(&command)?;
                     // A command the device refused was never made, so it is
                     // not an action taken.
-                    let refused = self.device.refused();
+                    let refused = !performed.was_made();
                     if !refused {
                         self.acted = self.acted.saturating_add(1);
                     }
@@ -1969,7 +1971,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // alone cannot say: a tap refused because a banner sat
                     // over its target leaves the page as it was, exactly as a
                     // tap that worked on nothing does.
-                    self.outcome = self.device.outcome();
+                    self.outcome = performed.said().map(Box::from);
                     if let Some((name, value)) = &typed {
                         // A field that is not a password field reads back what
                         // it holds, and the device repeats it.

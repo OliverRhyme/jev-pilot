@@ -1,6 +1,6 @@
 //! Observations of a screen, and the references they issue.
 
-use jev_pilot::platform::{Android, HierarchyError, Platform};
+use jev_pilot::platform::{Android, HierarchyError};
 use jev_pilot::snapshot::{
     Bounds, Dialog, DialogKind, Element, MAX_ELEMENTS, NodeKey, Point, Snapshot, Tab, TabKey,
 };

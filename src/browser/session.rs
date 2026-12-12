@@ -24,7 +24,8 @@ use crate::browser::engine::{BrowserCommand, BrowserEngine as _, CdpEngine, Engi
 use crate::browser::launch::{Fresh, LaunchError};
 use crate::browser::transport::{Connection, TransportError, Wire};
 use crate::cli::BrowserTarget;
-use crate::device::{Command, Device};
+use crate::device::{Command, Device, Performed};
+use crate::platform::Platform;
 use crate::platform::browser::Browser;
 use crate::platform::page::PageTab;
 use crate::snapshot::Snapshot;
@@ -211,20 +212,16 @@ impl<W: Wire, S> Drop for Session<W, S> {
 impl<W: Wire, S> Device for Session<W, S> {
     type Error = <BrowserDevice<CdpEngine<W>> as Device>::Error;
 
+    fn platform(&self) -> &dyn Platform {
+        self.device.platform()
+    }
+
     fn observe(&mut self) -> Result<Snapshot, Self::Error> {
         self.device.observe()
     }
 
-    fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
         self.device.perform(command)
-    }
-
-    fn outcome(&mut self) -> Option<Box<str>> {
-        self.device.outcome()
-    }
-
-    fn refused(&mut self) -> bool {
-        self.device.refused()
     }
 }
 
