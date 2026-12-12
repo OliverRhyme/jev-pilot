@@ -1,0 +1,18 @@
+[
+  {"adb": "shell dumpsys package dev.jevpilot.helper", "out": "    versionCode=1 minSdk=24 targetSdk=36\n"},
+  {"adb": "shell settings get secure enabled_accessibility_services", "out": "com.other/.S:dev.jevpilot.helper/dev.jevpilot.helper.PilotAccessibilityService\n"},
+  {"note": "no tunnel yet: adb is asked for one", "adb": "forward --list", "out": ""},
+  {"adb": "forward tcp:0 tcp:18877", "out": "40001\n"},
+  {"ask": "GET :40001/ping", "unreachable": "Connection refused"},
+  {"note": "enabled and not answering: left unbound by a killed process, so rebound once",
+   "adb": "shell settings get secure enabled_accessibility_services", "out": "com.other/.S:dev.jevpilot.helper/dev.jevpilot.helper.PilotAccessibilityService\n"},
+  {"adb": "shell settings put secure enabled_accessibility_services 'com.other/.S'"},
+  {"pause": 500},
+  {"adb": "shell settings put secure enabled_accessibility_services 'com.other/.S:dev.jevpilot.helper/dev.jevpilot.helper.PilotAccessibilityService'"},
+  {"adb": "shell settings put secure accessibility_enabled 1"},
+  {"pause": 500},
+  {"adb": "forward --list", "out": "SERIAL tcp:40001 tcp:18877\n"},
+  {"ask": "GET :40001/ping", "unreachable": "Connection refused"},
+  {"note": "and then the CLI for the run",
+   "adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}
+]

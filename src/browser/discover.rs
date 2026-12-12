@@ -12,6 +12,7 @@
 
 use crate::browser::transport::ConnectError;
 use crate::platform::page::PageTab;
+use crate::snapshot::TabKey;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -399,4 +400,30 @@ pub fn choose_tab<'t>(tabs: &'t [PageTab], wanted: Option<&str>) -> Result<&'t P
             many.iter().map(|t| (*t).clone()).collect(),
         )),
     }
+}
+
+/// The tabs in a `Target.getTargets` reply, in the order Chrome lists them.
+///
+/// Chrome lists service workers, extension pages and its own UI among its
+/// targets, and only a page is a tab a run may drive. None is marked as the
+/// run's own: that is for whoever attaches to decide, because only it knows
+/// whether it started the browser.
+#[must_use]
+pub fn page_tabs(targets: &Value) -> Vec<PageTab> {
+    targets
+        .get("targetInfos")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+        .map(|t| {
+            let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default();
+            PageTab {
+                key: TabKey::new(s("targetId")),
+                title: s("title").into(),
+                url: s("url").into(),
+                opened_by_run: false,
+            }
+        })
+        .collect()
 }

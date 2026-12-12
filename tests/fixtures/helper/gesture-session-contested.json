@@ -1,0 +1,8 @@
+[
+  {"include": "attach"},
+  {"adb": "shell wm size", "out": "Physical size: 1080x2400\n"},
+  {"ask": "POST :40001/action", "token": "dev.jevpilot.helper", "sent": {"cmd":"tap","x":540,"y":1200}, "status": 401, "body": {"success": false, "error": "unauthorized", "token_set": true}},
+  {"push": "dev.jevpilot.helper"},
+  {"ask": "POST :40001/action", "token": "dev.jevpilot.helper", "sent": {"cmd":"tap","x":540,"y":1200}, "status": 401, "body": {"success": false, "error": "unauthorized", "token_set": true}},
+  {"note": "the helper is given up, and the tap goes through the shell", "adb": "shell input tap 540 1200"}
+]

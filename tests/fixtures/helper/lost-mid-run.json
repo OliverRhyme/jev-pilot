@@ -1,0 +1,6 @@
+[
+  {"include": "attach"},
+  {"ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "unreachable": "Connection refused"},
+  {"note": "no wait: nothing of ours silenced it",
+   "adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}
+]

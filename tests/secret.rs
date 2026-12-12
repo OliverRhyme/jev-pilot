@@ -2,9 +2,10 @@
 //! nobody driving it ever sees.
 
 use jev_pilot::act::Indecision;
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::pilot::{Ending, Impasse, Judge, Pilot, Resolution, StepReport, Writing};
 use jev_pilot::platform::Android;
+use jev_pilot::platform::Platform;
 use jev_pilot::secret::{
     self, MemoryStore, Name, Providers, Resolve, Resolver, SecretValue, Shape, Store, Typed,
 };
@@ -286,7 +287,6 @@ struct Login {
     /// Which rows are marked as password fields.
     protected: Vec<bool>,
     /// What the device says the last command did.
-    outcome: Option<Box<str>>,
     /// Whether typing fails, with an error that repeats the text.
     breaks: bool,
 }
@@ -296,7 +296,6 @@ impl Login {
         Self {
             typed: Vec::new(),
             protected,
-            outcome: None,
             breaks: false,
         }
     }
@@ -315,6 +314,9 @@ impl core::error::Error for Broke {}
 
 impl Device for Login {
     type Error = Broke;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Broke> {
         let field = |label: &str, top| Element {
             label: label.into(),
@@ -335,18 +337,17 @@ impl Device for Login {
         .expect("a screen")
         .with_protected(self.protected.clone()))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Broke> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Broke> {
         if let Command::TypeText { text, .. } = command {
             if self.breaks {
                 return Err(Broke(text.to_string()));
             }
             self.typed.push(text.to_string());
-            self.outcome = Some(format!("the field now holds \u{201c}{text}\u{201d}").into());
+            return Ok(Performed::Said(
+                format!("the field now holds \u{201c}{text}\u{201d}").into(),
+            ));
         }
-        Ok(())
-    }
-    fn outcome(&mut self) -> Option<Box<str>> {
-        self.outcome.take()
+        Ok(Performed::Done)
     }
 }
 
@@ -427,7 +428,7 @@ fn a_secret_is_typed_into_a_password_field_and_said_only_by_its_name() {
     ]);
     let reports = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&reports);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
         .watching(move |step: &StepReport<'_>| kept.borrow_mut().push(report_text(step)))
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
@@ -447,7 +448,7 @@ fn a_secret_is_never_typed_into_a_field_not_marked_as_a_password() {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let heard = Rc::clone(&asked);
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A1"), 0.02)]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
         .escalating_to(move |impasse: &Impasse<'_>| {
             heard.borrow_mut().push(impasse.because.to_string());
@@ -489,7 +490,7 @@ fn an_escaped_literal_is_typed_without_its_extra_colon() {
         answer("type_text", None, Some("A1"), 0.02),
         answer("done", None, None, 0.97),
     ]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret::agent")));
 
     pilot.pursue("log in").expect("the run completes");
@@ -500,7 +501,7 @@ fn an_escaped_literal_is_typed_without_its_extra_colon() {
 #[test]
 fn a_missing_secret_stops_the_run_naming_the_reference() {
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A2"), 0.02)]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .resolving_secrets(resolver_with(MemoryStore::default(), &[]))
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:dbp/x/pw")));
 
@@ -513,7 +514,7 @@ fn a_missing_secret_stops_the_run_naming_the_reference() {
 #[test]
 fn a_run_with_no_secret_store_says_so_rather_than_typing_the_reference() {
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A2"), 0.02)]);
-    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge, &Android)
+    let mut pilot = Pilot::new(Login::new(vec![false, true, false]), judge)
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
 
     let error = pilot.pursue("log in").expect_err("the run stops");
@@ -532,7 +533,7 @@ fn a_device_failing_to_type_a_secret_does_not_repeat_it() {
     let (judge, _) = scripted(vec![answer("type_text", None, Some("A2"), 0.02)]);
     let mut device = Login::new(vec![false, true, false]);
     device.breaks = true;
-    let mut pilot = Pilot::new(device, judge, &Android)
+    let mut pilot = Pilot::new(device, judge)
         .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
         .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
 
@@ -552,6 +553,9 @@ struct Dotted {
 
 impl Device for Dotted {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Snapshot::new(vec![
             Element {
@@ -574,11 +578,11 @@ impl Device for Dotted {
         .expect("a screen")
         .with_protected(vec![true, false]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::TypeText { .. }) {
             self.typed += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -594,7 +598,6 @@ fn a_field_left_holding_more_than_the_secret_stops_the_run() {
             shows: VALUE.chars().count() + 3,
         },
         judge,
-        &Android,
     )
     .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
     .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
@@ -612,7 +615,6 @@ fn a_field_left_holding_more_than_the_secret_stops_the_run() {
             shows: VALUE.chars().count(),
         },
         judge,
-        &Android,
     )
     .resolving_secrets(resolver_with(store_with("pw", VALUE), &[]))
     .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("secret:pw")));
@@ -636,6 +638,9 @@ const PAD: [&str; 12] = [
 
 impl Device for Pad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let mut rows: Vec<Element> = PAD
             .iter()
@@ -660,12 +665,12 @@ impl Device for Pad {
         });
         Ok(Snapshot::new(rows).expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if let Command::Tap(at) = command {
             let row = usize::try_from(at.y / 100).expect("on the pad");
             self.pressed.push(PAD[row].to_owned());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -684,7 +689,7 @@ fn a_secret_pin_is_pressed_by_code_and_never_shown() {
     ]);
     let reports = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&reports);
-    let mut pilot = Pilot::new(Pad::default(), judge, &Android)
+    let mut pilot = Pilot::new(Pad::default(), judge)
         .entering_keys("secret:dbp/pin")
         .resolving_secrets(resolver_with(store_with("dbp/pin", pin), &[]))
         .watching(move |step: &StepReport<'_>| kept.borrow_mut().push(report_text(step)));
@@ -714,7 +719,7 @@ fn a_secret_pin_is_pressed_by_code_and_never_shown() {
 #[test]
 fn a_secret_pin_that_cannot_be_found_stops_the_run_on_the_pad() {
     let (judge, _) = scripted(vec![answer("tap", Some("A1"), None, 0.02)]);
-    let mut pilot = Pilot::new(Pad::default(), judge, &Android)
+    let mut pilot = Pilot::new(Pad::default(), judge)
         .entering_keys("secret:dbp/pin")
         .resolving_secrets(resolver_with(MemoryStore::default(), &[]));
 
@@ -816,7 +821,6 @@ fn code_form(code_holds: &str) -> String {
 /// it is for; a name, a mobile number, a promo code and an address are not.
 #[test]
 fn an_android_field_for_a_one_time_code_takes_a_secret_and_others_do_not() {
-    use jev_pilot::platform::Platform as _;
     let screen = Android
         .parse_hierarchy(&code_form("482913"))
         .expect("parses");
@@ -843,7 +847,6 @@ fn an_android_field_for_a_one_time_code_takes_a_secret_and_others_do_not() {
 /// A field that holds more than a code could is not one, whatever it is called.
 #[test]
 fn an_android_field_holding_more_than_a_code_is_not_a_code_field() {
-    use jev_pilot::platform::Platform as _;
     let screen = Android
         .parse_hierarchy(&code_form("12 Rizal Avenue, Quezon City"))
         .expect("parses");
@@ -858,8 +861,10 @@ struct CodeForm {
 
 impl Device for CodeForm {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
-        use jev_pilot::platform::Platform as _;
         let holds = if self.typed.is_empty() { "" } else { "482913" };
         let mut xml = code_form(holds);
         // The screen moves a little after each action, as a real one does.
@@ -869,11 +874,11 @@ impl Device for CodeForm {
         );
         Ok(Android.parse_hierarchy(&xml).expect("parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if let Command::TypeText { text, .. } = command {
             self.typed.push(text.to_string());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -886,7 +891,7 @@ fn a_one_time_code_from_a_provider_is_typed_into_the_box_for_it() {
     ]);
     let reports = Rc::new(RefCell::new(Vec::new()));
     let kept = Rc::clone(&reports);
-    let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge, &Android)
+    let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge)
         .resolving_secrets(resolver_with(
             MemoryStore::default(),
             &[("dbp/ana/sms-code", sh("printf 482913"))],
@@ -909,7 +914,7 @@ fn a_one_time_code_from_a_provider_is_typed_into_the_box_for_it() {
 fn a_one_time_code_is_refused_for_a_name_or_a_mobile_number() {
     for field in ["A2", "A3", "A4", "A5"] {
         let (judge, _) = scripted(vec![answer("type_text", None, Some(field), 0.02)]);
-        let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge, &Android)
+        let mut pilot = Pilot::new(CodeForm { typed: Vec::new() }, judge)
             .resolving_secrets(resolver_with(
                 MemoryStore::default(),
                 &[("dbp/ana/sms-code", sh("printf 482913"))],
@@ -940,7 +945,6 @@ fn a_one_time_code_is_refused_for_a_name_or_a_mobile_number() {
 /// code box; on a screen that says nothing of a code it is not.
 #[test]
 fn an_unnamed_box_on_a_screen_asking_for_a_code_takes_a_secret() {
-    use jev_pilot::platform::Platform as _;
     let box_and = |words: &str| {
         format!(
             "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">\

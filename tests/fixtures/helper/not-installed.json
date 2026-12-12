@@ -1,0 +1,5 @@
+[
+  {"adb": "shell dumpsys package dev.jevpilot.helper", "out": "Unable to find package: dev.jevpilot.helper\n"},
+  {"adb": "shell settings get secure enabled_accessibility_services", "out": "null\n"},
+  {"adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}
+]

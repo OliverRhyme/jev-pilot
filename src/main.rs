@@ -20,19 +20,18 @@
 //! Either way the answer resolves through the same catalog Jev was offered, so
 //! an outside decider inherits every constraint: it cannot name an operation
 //! the platform lacks, a row that is not on screen, or a coordinate.
-use std::io::Write as _;
 
 use jev_pilot::{
     act::Catalog,
     cli::{self, Invocation},
     client::http::SystemOne,
     credential::ApiKey,
-    desk::Desk,
+    desk::{Closing, Desk},
     device::Device as _,
     device::adb::{Adb, AdbDevice},
     device::helper::BUNDLED,
     pilot::{Impasse, Pilot, Writing},
-    platform::{Android, Platform},
+    platform::Platform,
     snapshot::Snapshot,
 };
 use std::path::PathBuf;
@@ -185,35 +184,10 @@ fn run() -> Result<(), Box<dyn core::error::Error>> {
         } => web::observe(&browser),
         Invocation::Helper { device, install } => manage_helper(device.as_deref(), install),
         Invocation::Secret(command) => secrets::command(command),
-        Invocation::Run {
-            goal,
-            device,
-            accept,
-            steps,
-            floors,
-            app,
-            texts,
-            plan,
-            keys,
-            desk,
-            browser,
-        } => {
-            let plan = Plan {
-                goal,
-                accept,
-                steps,
-                floors,
-                app,
-                texts,
-                then: plan,
-                keys,
-                desk_dir: desk,
-            };
-            match browser {
-                Some(browser) => web::pursue(&browser, plan),
-                None => pursue(device.as_deref(), plan),
-            }
-        }
+        Invocation::Run(request) => match request.browser.clone() {
+            Some(browser) => web::pursue(&browser, request),
+            None => pursue(request),
+        },
     }
 }
 
@@ -279,7 +253,7 @@ fn observe(named: Option<&str>) -> Result<(), Box<dyn core::error::Error>> {
         if screen.keyboard_open() { "up" } else { "down" }
     );
     println!("app     : {}", screen.app().unwrap_or("unknown"));
-    print_screen(&screen, &Android);
+    print_screen(&screen, device.platform());
     Ok(())
 }
 
@@ -369,33 +343,16 @@ device. It answers only on loopback, only to a caller holding a token this
 host generates per run, and it sends nothing anywhere. The source is in
 `helper/` and it is built from that source, not downloaded.";
 
-/// Everything a run needs beyond the device it is pointed at.
-///
-/// One value rather than eight arguments: they arrive together from the
-/// command line and travel together to the loop, and a list this long is read
-/// by position, which is how the wrong two get swapped.
-struct Plan {
-    goal: Box<str>,
-    accept: Vec<String>,
-    steps: u32,
-    floors: jev_pilot::act::Floors,
-    app: Option<Box<str>>,
-    texts: Vec<(Box<str>, Box<str>)>,
-    then: Vec<String>,
-    keys: Option<String>,
-    desk_dir: Option<PathBuf>,
-}
-
-fn pursue(named: Option<&str>, plan: Plan) -> Result<(), Box<dyn core::error::Error>> {
+fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
     // Read before the device is touched, so a missing key costs nothing.
     let key = ApiKey::from_env()?;
-    let device = AdbDevice::new(choose_device(named)?).with_helper()?;
+    let device = AdbDevice::new(choose_device(request.device.as_deref())?).with_helper()?;
     println!("device : {}", device.serial());
     match device.reader().why() {
         None => println!("screens: accessibility helper"),
         Some(why) => println!("screens: uiautomator CLI ({why})"),
     }
-    drive(device, &Android, key, plan, &[], |device| {
+    drive(device, key, request, &[], |device| {
         // Said at the end as well as the start: a run can lose the helper
         // part way through, and the reason is the only account of why it
         // went slow.
@@ -416,45 +373,10 @@ fn pursue(named: Option<&str>, plan: Plan) -> Result<(), Box<dyn core::error::Er
 ///
 /// `urls` are the addresses `navigate` may go to, for a browser; `after` says
 /// what only this kind of device can say once the run is over.
-/// Jev, or nobody: a desk-only run sends every step to the desk.
-enum AnyJudge<J> {
-    Real(J),
-    DeskOnly,
-}
-
-impl<J: jev_pilot::pilot::Judge> jev_pilot::pilot::Judge for AnyJudge<J> {
-    type Error = J::Error;
-
-    fn evaluate(
-        &self,
-        state: serde_json::Value,
-        questions: &jev_pilot::step::StepQuestions<'_>,
-    ) -> Result<jev_pilot::step::StepAnswers, Self::Error> {
-        match self {
-            Self::Real(judge) => judge.evaluate(state, questions),
-            Self::DeskOnly => Ok(desk_only_answers()),
-        }
-    }
-}
-
-/// An answer sure of nothing, so the step goes to the desk.
-fn desk_only_answers() -> jev_pilot::step::StepAnswers {
-    #[allow(clippy::expect_used)]
-    serde_json::from_value(serde_json::json!({
-        "operation": {"type": "choice", "choice": "wait", "confidence": 0.0,
-            "probabilities": {"wait": 0.0}},
-        "goal_met": {"type": "score", "score": 1.0, "confidence": 1.0,
-            "probabilities": {"0": 0.0, "1": 1.0, "2": 0.0}},
-        "is_error_screen": {"type": "noul", "noul": 0.0}
-    }))
-    .expect("a fixed answer that parses")
-}
-
 fn drive<D>(
     device: D,
-    platform: &dyn Platform,
     key: ApiKey,
-    plan: Plan,
+    request: cli::RunRequest,
     urls: &[Box<str>],
     after: impl FnOnce(&D),
 ) -> Result<(), Box<dyn core::error::Error>>
@@ -462,23 +384,22 @@ where
     D: jev_pilot::device::Device,
     D::Error: 'static,
 {
-    let Plan {
+    let floors = request.floors();
+    let cli::RunRequest {
         goal,
         accept,
         steps,
-        floors,
         app,
         texts,
-        then: steps_in_order,
+        plan: steps_in_order,
         keys,
-        desk_dir,
-    } = plan;
+        desk: desk_dir,
+        ..
+    } = request;
     let goal = &*goal;
     let dir = desk_dir.unwrap_or_else(|| std::env::temp_dir().join("jev-pilot-desk"));
     let supplied: Vec<Box<str>> = texts.iter().map(|(field, _)| field.clone()).collect();
     let desk = Rc::new(Desk::new(dir.clone(), texts)?);
-    let transcript = dir.join("steps.jsonl");
-    let _ = std::fs::remove_file(&transcript);
 
     println!("goal   : {goal}");
     println!(
@@ -503,14 +424,15 @@ where
     // Desk-only: every step goes straight to the desk, and Jev is not asked
     // about the screen at all. For a caller that asks its own questions.
     let judge = if std::env::var_os("JEV_PILOT_DESK_ONLY").is_some() {
-        AnyJudge::DeskOnly
+        jev_pilot::pilot::unsure::Asking::Nobody
     } else {
-        AnyJudge::Real(recorded)
+        jev_pilot::pilot::unsure::Asking::Judge(recorded)
     };
     let choosing = Rc::clone(&desk);
     let writing = Rc::clone(&desk);
+    let recording = Rc::clone(&desk);
 
-    let mut pilot = Pilot::new(device, judge, platform)
+    let mut pilot = Pilot::new(device, judge)
         .with_floors(floors)
         .about(app)
         .confirming(accept)
@@ -524,72 +446,31 @@ where
         .writing_with(move |request: &Writing<'_>| writing.compose(request))
         .watching(move |step: &jev_pilot::pilot::StepReport<'_>| {
             report(step);
-            transcribe(&transcript, step);
+            recording.record(step);
         });
 
-    let ending = pilot.pursue(goal)?;
+    let ending = match pilot.pursue(goal) {
+        Ok(ending) => ending,
+        // Written down before the error goes up and the process exits, so
+        // whatever is answering from outside hears why the run is over.
+        Err(error) => {
+            desk.close(&Closing::Failed(&error));
+            return Err(error.into());
+        }
+    };
+    let closing = Closing::Ended {
+        ending: &ending,
+        actions: pilot.actions_taken(),
+    };
+    // Printed as well as recorded: a person at the terminal reads the ending
+    // here, and the desk keeps it for whatever is answering from outside.
     println!("\nending : {ending:?}");
-    // Printed with the ending, which is all a caller of the MCP server is
-    // shown of it: a goal met before anything was done is often a stale
-    // screen left by an earlier run rather than work this one did.
-    if matches!(
-        ending,
-        jev_pilot::pilot::Ending::Finished(jev_pilot::act::Outcome::Achieved)
-    ) && pilot.actions_taken() == 0
-    {
-        println!(
-            "note   : nothing was done; the goal already held on the screen the run started on"
-        );
+    if let Some(note) = closing.note() {
+        println!("note   : {note}");
     }
+    desk.close(&closing);
     after(pilot.device());
-    let _ = std::fs::remove_file(dir.join("ask.json"));
     Ok(())
-}
-
-/// One line per step, and one more for what it chose.
-/// Append one step to the run's transcript.
-///
-/// A run that ends early otherwise leaves only its ending: "blocked", with no
-/// way to ask blocked by what, because only an impasse ever prints a screen.
-/// One line per step, as JSON, so the answer is on disk when the question is
-/// asked afterwards rather than needing the run done again.
-fn transcribe(to: &std::path::Path, step: &jev_pilot::pilot::StepReport<'_>) {
-    let line = serde_json::json!({
-        "step": step.index,
-        "app": step.app,
-        "url": step.url,
-        "rows": step.rows,
-        "screen_says": step.says,
-        "unavailable": step.unavailable,
-        "repeating": step.repeating,
-        "acted": step.acted,
-        "outcome": step.outcome,
-        "read_ms": step.read_ms,
-        "step_ms": step.step_ms,
-        "waited_ms": step.waited_ms,
-        "judged_ms": step.judged_ms,
-        "settled_ms": step.settled_ms,
-        // A secret PIN's key is a row named by its digit, so such a step is
-        // recorded by what it did instead.
-        "chosen": step
-            .secret
-            .clone()
-            .or_else(|| step.chosen.map(|act| format!("{act:?}"))),
-        "operation_confidence": step.operation_confidence.get(),
-        "target_confidence": step.target_confidence.map(jev_pilot::judgment::Confidence::get),
-        "goal_met": step.goal_met.to_string(),
-        "is_error_screen": step.is_error_screen,
-    });
-    // A transcript that cannot be written must not end the run it is
-    // describing: it is an account of the work, not the work.
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(to)
-        && let Ok(line) = serde_json::to_string(&line)
-    {
-        let _ = writeln!(file, "{line}");
-    }
 }
 
 fn report(step: &jev_pilot::pilot::StepReport<'_>) {
@@ -642,22 +523,18 @@ fn report(step: &jev_pilot::pilot::StepReport<'_>) {
 /// device a run drives it through.
 #[cfg(feature = "browser")]
 mod web {
-    use super::{Plan, drive, print_screen};
-    use jev_pilot::browser::device::BrowserDevice;
+    use super::{drive, print_screen};
     use jev_pilot::browser::discover::{
-        ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, read_active_port,
-        tab_line, user_data_dir,
+        ActivePort, AttachError, Channel, Os, read_active_port, tab_line, user_data_dir,
     };
-    use jev_pilot::browser::engine::{BrowserCommand, BrowserEngine as _, CdpEngine};
     use jev_pilot::browser::launch::{Fresh, Interrupted, LaunchError, find_chrome};
+    use jev_pilot::browser::session::{Opened, Proved};
     use jev_pilot::browser::transport::{Connection, Socket, Wire, WireError};
-    use jev_pilot::cli::{BrowserMode, BrowserTarget};
+    use jev_pilot::cli::{BrowserMode, BrowserTarget, RunRequest};
     use jev_pilot::credential::ApiKey;
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::Device;
     use jev_pilot::platform::browser::Browser;
-    use jev_pilot::platform::page::PageTab;
-    use jev_pilot::snapshot::{Snapshot, TabKey};
-    use serde_json::{Value, json};
+    use serde_json::json;
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard, Once, PoisonError};
     use std::time::Duration;
@@ -748,7 +625,7 @@ mod web {
         *on_interrupt() = Some(what);
     }
 
-    /// The browser this run started, if it started one.
+    /// The browser this run started.
     ///
     /// Dropping it clears what Ctrl-C would undo, then closes the browser and
     /// removes its profile, with Ctrl-C held off until that is done. That
@@ -763,10 +640,6 @@ mod web {
             undo_on_interrupt(fresh.interrupted(port));
             Self(Some(fresh))
         }
-
-        fn is_some(&self) -> bool {
-            self.0.is_some()
-        }
     }
 
     impl Drop for Started {
@@ -780,75 +653,23 @@ mod web {
     /// How long a fresh browser is given to open its debugging port.
     const FRESH_START: Duration = Duration::from_secs(20);
 
-    /// How long the calls made before the engine takes over may take.
+    /// How long connecting to a fresh browser's port may take.
     const CALL: Duration = Duration::from_secs(10);
 
-    /// A browser session: the device a run drives, and the browser this run
-    /// started, if it started one.
-    ///
-    /// The fields drop in order, so the engine lets go of its tab before the
-    /// browser it is in is reaped and its profile removed.
-    pub struct Session {
-        device: BrowserDevice<CdpEngine<AnyWire>>,
-        fresh: Started,
-    }
+    /// A browser session, with the browser this run started held so that
+    /// Ctrl-C forgets it once it is gone.
+    type Session = jev_pilot::browser::session::Session<AnyWire, Started>;
 
-    impl Drop for Session {
-        fn drop(&mut self) {
-            let mut held = on_interrupt();
-            *held = None;
-            if let Some(fresh) = self.fresh.0.take() {
-                let _ = self.device.engine_mut().close_browser();
-                drop(fresh);
-            }
-        }
-    }
-
-    impl Device for Session {
-        type Error = <BrowserDevice<CdpEngine<AnyWire>> as Device>::Error;
-
-        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
-            self.device.observe()
-        }
-
-        fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
-            self.device.perform(command)
-        }
-
-        fn outcome(&mut self) -> Option<Box<str>> {
-            self.device.outcome()
-        }
-
-        fn refused(&mut self) -> bool {
-            self.device.refused()
-        }
-    }
-
-    impl Session {
-        /// The driven tab's title and address, for the run's header.
-        fn describe_tab(&mut self) -> Option<String> {
-            let engine = self.device.engine_mut();
-            let current = engine.current_tab();
-            let tabs = engine.tabs().ok()?;
-            let tab = tabs.into_iter().find(|t| t.key == current)?;
-            Some(format!("{} — {}", tab.title, tab.url))
-        }
-    }
-
-    /// A connection to a browser that has proved to be Chrome, with its tabs.
-    struct Connected {
-        wire: AnyWire,
-        tabs: Vec<PageTab>,
-        fresh: Started,
-    }
-
-    /// Connect to the browser the target names, once.
+    /// Connect to the browser the target names, once, and prove it is Chrome.
     ///
     /// In attach mode the handshake raises Chrome's prompt, so it is made as
     /// soon as the run starts and never retried; a retry would stack a second
     /// prompt on the first.
-    fn connect(target: &BrowserTarget, goal: Option<&str>) -> Result<Connected, Error> {
-        let (wire, fresh, binary) = match &target.mode {
+    fn connect(
+        target: &BrowserTarget,
+        goal: Option<&str>,
+    ) -> Result<Proved<AnyWire, Started>, Error> {
+        let opened = match &target.mode {
             BrowserMode::Attach {
                 channel,
                 endpoint,
@@ -869,7 +690,7 @@ mod web {
                 eprintln!("Click Allow in Chrome (Enter chooses Cancel)");
                 let socket = Socket::connect(&endpoint, Duration::from_secs(*allow_wait))
                     .map_err(AttachError::from)?;
-                (AnyWire::Socket(socket), Started(None), None)
+                Opened::attached(AnyWire::Socket(socket))
             }
             BrowserMode::Fresh { chrome, headless } => {
                 let binary = find_chrome(
@@ -882,120 +703,23 @@ mod web {
                 let (fresh, port) = Fresh::start(&binary, *headless, FRESH_START)?;
                 let fresh = Started::new(fresh, &port);
                 let socket = Socket::connect(&port.endpoint(), CALL).map_err(AttachError::from)?;
-                (AnyWire::Socket(socket), fresh, Some(binary))
+                Opened::started(AnyWire::Socket(socket), fresh, binary)
             }
             BrowserMode::Extension { .. } => {
                 undo_on_interrupt(Interrupted::Attached);
-                (
-                    super::bridge::connect(target, goal.unwrap_or_default())?,
-                    Started(None),
-                    None,
-                )
+                Opened::attached(super::bridge::connect(target, goal.unwrap_or_default())?)
             }
         };
-        let mut connection = Connection::new(wire);
-        // Nothing is typed into a browser until it has said it is Chrome: a
-        // stale port file can name a port another program now holds.
-        let version = connection.call("Browser.getVersion", json!({}), None, CALL)?;
-        if !is_chrome(&version) {
-            let product = version
-                .get("product")
-                .and_then(Value::as_str)
-                .unwrap_or("something unnamed");
-            // A browser this run started is not a stale endpoint; say which
-            // binary it was.
-            return Err(match binary {
-                Some(binary) => LaunchError::NotChrome {
-                    binary,
-                    product: product.into(),
-                }
-                .into(),
-                None => AttachError::NotChrome {
-                    product: product.into(),
-                }
-                .into(),
-            });
-        }
-        let targets = connection.call("Target.getTargets", json!({}), None, CALL)?;
-        Ok(Connected {
-            wire: connection.into_wire(),
-            tabs: page_tabs(&targets),
-            fresh,
-        })
-    }
-
-    fn page_tabs(targets: &Value) -> Vec<PageTab> {
-        targets
-            .get("targetInfos")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
-            .map(|t| {
-                let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default();
-                PageTab {
-                    key: TabKey::new(s("targetId")),
-                    title: s("title").into(),
-                    url: s("url").into(),
-                    opened_by_run: false,
-                }
-            })
-            .collect()
-    }
-
-    /// Whether tabs are to be listed by id and site alone.
-    fn sites_only(target: &BrowserTarget) -> bool {
-        matches!(
-            target.mode,
-            BrowserMode::Attach {
-                sites_only: true,
-                ..
-            } | BrowserMode::Extension { sites_only: true }
-        )
-    }
-
-    /// A tab that could not be chosen, as an error that lists the tabs the
-    /// way the target asks.
-    fn unchosen(target: &BrowserTarget) -> impl Fn(TabChoice) -> Error + '_ {
-        move |choice| {
-            if sites_only(target) {
-                choice.listing(true).into()
-            } else {
-                choice.into()
-            }
-        }
+        Ok(opened.prove()?)
     }
 
     fn home_dir() -> Option<PathBuf> {
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
     }
 
-    /// Connect, and attach to the tab the target names.
-    ///
-    /// A fresh browser starts on one blank tab the run owns, and `--open`
-    /// loads its address there; in attach mode `--open` opens a new tab, so
-    /// none of the owner's is touched.
+    /// Connect, and drive the tab the target names.
     fn session(target: &BrowserTarget, goal: Option<&str>) -> Result<Session, Error> {
-        let Connected { wire, tabs, fresh } = connect(target, goal)?;
-        let engine = match (&target.open, fresh.is_some()) {
-            (Some(url), false) => CdpEngine::open(wire, url)?,
-            (open, true) if target.tab.is_none() => {
-                let tab = choose_tab(&tabs, None).map_err(unchosen(target))?;
-                let mut engine = CdpEngine::attach(wire, &tab.key, true)?;
-                if let Some(url) = open {
-                    engine.perform(&BrowserCommand::Navigate(url.clone()))?;
-                }
-                engine
-            }
-            _ => {
-                let tab = choose_tab(&tabs, target.tab.as_deref()).map_err(unchosen(target))?;
-                CdpEngine::attach(wire, &tab.key, fresh.is_some())?
-            }
-        };
-        Ok(Session {
-            device: BrowserDevice::with_platform(engine, platform_for(target)),
-            fresh,
-        })
+        Ok(connect(target, goal)?.drive(target, platform_for(target))?)
     }
 
     /// The Browser platform a target asks for.
@@ -1011,17 +735,14 @@ mod web {
 
     /// `devices --browser …`: the browser's tabs, with their ids.
     pub fn list_tabs(target: &BrowserTarget) -> Result<(), Error> {
-        let Connected { wire, tabs, fresh } = connect(target, None)?;
-        if tabs.is_empty() {
+        let proved = connect(target, None)?;
+        if proved.tabs().is_empty() {
             println!("no tabs open");
         }
-        for tab in &tabs {
-            println!("{}", tab_line(tab, sites_only(target)));
+        for tab in proved.tabs() {
+            println!("{}", tab_line(tab, target.sites_only()));
         }
-        if fresh.is_some() {
-            let _ = Connection::new(wire).send("Browser.close", json!({}), None);
-        }
-        drop(fresh);
+        proved.close();
         Ok(())
     }
 
@@ -1033,16 +754,16 @@ mod web {
         println!("read by : DevTools Protocol");
         println!("took    : {}ms", started.elapsed().as_millis());
         println!("tab     : {}", screen.url().unwrap_or("unknown"));
-        print_screen(&screen, &platform_for(target));
+        print_screen(&screen, session.platform());
         Ok(())
     }
 
     /// A run in a browser.
-    pub fn pursue(target: &BrowserTarget, plan: Plan) -> Result<(), Error> {
+    pub fn pursue(target: &BrowserTarget, request: RunRequest) -> Result<(), Error> {
         // Read before Chrome is asked, so a missing key costs the owner no
         // click.
         let key = ApiKey::from_env()?;
-        let mut session = session(target, Some(&plan.goal))?;
+        let mut session = session(target, Some(&request.goal))?;
         println!(
             "browser: {}",
             match &target.mode {
@@ -1056,22 +777,14 @@ mod web {
         if let Some(tab) = session.describe_tab() {
             println!("tab    : {tab}");
         }
-        drive(
-            session,
-            &platform_for(target),
-            key,
-            plan,
-            &target.urls,
-            |_| {},
-        )
+        drive(session, key, request, &target.urls, |_| {})
     }
 }
 
 /// Without the `browser` feature, every browser command says how to get one.
 #[cfg(not(feature = "browser"))]
 mod web {
-    use super::Plan;
-    use jev_pilot::cli::BrowserTarget;
+    use jev_pilot::cli::{BrowserTarget, RunRequest};
 
     const REBUILD: &str =
         "this build cannot drive a browser; rebuild with `cargo install --features browser`";
@@ -1084,7 +797,7 @@ mod web {
         Err(REBUILD.into())
     }
 
-    pub fn pursue(_: &BrowserTarget, _: Plan) -> Result<(), Box<dyn core::error::Error>> {
+    pub fn pursue(_: &BrowserTarget, _: RunRequest) -> Result<(), Box<dyn core::error::Error>> {
         Err(REBUILD.into())
     }
 }
@@ -1097,7 +810,7 @@ mod bridge {
     use jev_pilot::browser::host::channel::{Place, connect_run, host_answers};
     use jev_pilot::browser::host::{Serve, serve};
     use jev_pilot::browser::install::{self, Found, Installer, Layout, NOT_SET_UP, Status};
-    use jev_pilot::cli::{BrowserMode, BrowserTarget, ExtensionCommand, Invocation};
+    use jev_pilot::cli::{BrowserMode, BrowserTarget, ExtensionCommand, Invocation, RunRequest};
     use jev_pilot::peer::{Expected, Native};
     use std::path::{Path, PathBuf};
 
@@ -1135,7 +848,7 @@ mod bridge {
             return true;
         }
         let browser = match invocation {
-            Invocation::Run { browser, .. }
+            Invocation::Run(RunRequest { browser, .. })
             | Invocation::Observe { browser, .. }
             | Invocation::Devices { browser } => browser.as_ref(),
             _ => None,

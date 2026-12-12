@@ -1,0 +1,18 @@
+[
+  {"include": "attach"},
+  {"note": "a screen withheld from the helper",
+   "ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "body_file": "helper/withheld.xml"},
+  {"hold": "shell am instrument -w dev.jevpilot.reader/dev.jevpilot.reader.PilotInstrumentation"},
+  {"adb": "forward --list", "out": "SERIAL tcp:40001 tcp:18877\n"},
+  {"adb": "forward tcp:0 tcp:18878", "out": "40002\n"},
+  {"pause": 250},
+  {"ask": "GET :40002/ping", "unreachable": "Connection refused", "note": "its runtime is still starting"},
+  {"pause": 250},
+  {"ask": "GET :40002/ping", "body": {"success":true,"service":"PilotInstrumentation","version_code":1,"version_name":"0.1.0","protocol_version":2,"port":18878,"auth_required":true,"token_set":false,"authenticated":false}},
+  {"push": "dev.jevpilot.reader"},
+  {"ask": "GET :40002/dump_xml", "token": "dev.jevpilot.reader", "body_file": "settings.xml"},
+  {"note": "the run ends: the client first, then a pause, then the package",
+   "release": true},
+  {"pause": 400},
+  {"adb": "shell am force-stop dev.jevpilot.reader"}
+]

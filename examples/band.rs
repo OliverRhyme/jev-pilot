@@ -38,10 +38,8 @@
 
 #[cfg(feature = "browser")]
 fn main() -> Result<(), Box<dyn core::error::Error>> {
-    use jev_pilot::platform::{
-        Platform,
-        browser::{BAND_VIEWPORTS, Browser},
-    };
+    use jev_pilot::platform::browser::{BAND_VIEWPORTS, Browser};
+    use jev_pilot::platform::page::PageRead;
 
     let mut args = std::env::args().skip(1).peekable();
     let send = args.next_if(|a| a == "--send").is_some();
@@ -51,13 +49,13 @@ fn main() -> Result<(), Box<dyn core::error::Error>> {
     let goal = args
         .next()
         .unwrap_or_else(|| "Open the first result".to_owned());
-    let raw = std::fs::read_to_string(&path)?;
+    let read: PageRead = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
 
     for band in [0.0, BAND_VIEWPORTS] {
         let browser = Browser::with_band(band);
-        let rows = browser.parse_hierarchy(&raw)?.rows();
+        let rows = browser.snapshot_from(&read).rows();
         eprintln!("band {band}: {rows} rows offered");
-        let request = first_request(&browser, &raw, &goal)?;
+        let request = first_request(&browser, &read, &goal)?;
         if send {
             println!("{}", sent(band, rows, &request)?);
         } else {
@@ -104,11 +102,11 @@ fn sent(
 #[cfg(feature = "browser")]
 fn first_request(
     browser: &jev_pilot::platform::browser::Browser,
-    raw: &str,
+    read: &jev_pilot::platform::page::PageRead,
     goal: &str,
 ) -> Result<serde_json::Value, Box<dyn core::error::Error>> {
     use jev_pilot::pilot::{Judge, Pilot};
-    use jev_pilot::platform::Platform;
+    use jev_pilot::platform::page::PageRead;
     use jev_pilot::snapshot::Snapshot;
     use jev_pilot::step::{StepAnswers, StepQuestions};
     use std::cell::RefCell;
@@ -117,18 +115,24 @@ fn first_request(
     /// The recorded page, served as a screen that never changes.
     struct Page<'a> {
         browser: jev_pilot::platform::browser::Browser,
-        raw: &'a str,
+        read: &'a PageRead,
     }
 
     impl jev_pilot::device::Device for Page<'_> {
-        type Error = jev_pilot::platform::HierarchyError;
-
-        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
-            self.browser.parse_hierarchy(self.raw)
+        type Error = core::convert::Infallible;
+        fn platform(&self) -> &dyn jev_pilot::Platform {
+            &self.browser
         }
 
-        fn perform(&mut self, _: &jev_pilot::device::Command) -> Result<(), Self::Error> {
-            Ok(())
+        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
+            Ok(self.browser.snapshot_from(self.read))
+        }
+
+        fn perform(
+            &mut self,
+            _: &jev_pilot::device::Command,
+        ) -> Result<jev_pilot::device::Performed, Self::Error> {
+            Ok(jev_pilot::device::Performed::Done)
         }
     }
 
@@ -164,10 +168,9 @@ fn first_request(
     let mut pilot = Pilot::new(
         Page {
             browser: browser.clone(),
-            raw,
+            read,
         },
         Keep(Rc::clone(&kept)),
-        browser,
     );
     // The run ends at its first judgement, by design; what matters is the
     // request that judgement was asked.

@@ -2,7 +2,8 @@
 
 use jev_pilot::act::Operation;
 use jev_pilot::cli::{
-    BrowserMode, BrowserTarget, CliError, ExtensionCommand, Invocation, OwnerTabs, RunTabs, parse,
+    BrowserMode, BrowserTarget, CliError, ExtensionCommand, Invocation, OwnerTabs, RunRequest,
+    RunTabs, parse,
 };
 
 fn parsed(words: &[&str]) -> Invocation {
@@ -12,12 +13,12 @@ fn parsed(words: &[&str]) -> Invocation {
 /// The common case is one argument: what you want done.
 #[test]
 fn a_goal_is_the_whole_command_line() {
-    let Invocation::Run {
+    let Invocation::Run(RunRequest {
         goal,
         device,
         accept,
         ..
-    } = parsed(&["Open the Wi-Fi settings"])
+    }) = parsed(&["Open the Wi-Fi settings"])
     else {
         panic!("expected a run");
     };
@@ -25,6 +26,19 @@ fn a_goal_is_the_whole_command_line() {
     assert_eq!(&*goal, "Open the Wi-Fi settings");
     assert!(device.is_none(), "one attached device needs no naming");
     assert_eq!(accept, [] as [String; 0]);
+}
+
+/// A sentence alone is a run with every default: fifteen steps, a floor of
+/// 0.6, and nothing else asked for.
+#[test]
+fn a_goal_alone_is_a_run_with_every_default() {
+    assert_eq!(
+        parsed(&["Open the Wi-Fi settings"]),
+        Invocation::Run(RunRequest::new("Open the Wi-Fi settings")),
+    );
+    let request = RunRequest::new("Open the Wi-Fi settings");
+    assert_eq!(request.steps, 15);
+    assert!((request.floor.get() - 0.6).abs() < f64::EPSILON);
 }
 
 /// A goal is not optional: without one there is nothing to pursue, and
@@ -37,14 +51,14 @@ fn a_run_without_a_goal_is_refused() {
 
 #[test]
 fn a_device_and_acceptance_criteria_can_be_named() {
-    let Invocation::Run {
+    let Invocation::Run(RunRequest {
         goal,
         device,
         accept,
         steps,
-        floors,
+        floor,
         ..
-    } = parsed(&[
+    }) = parsed(&[
         "--device",
         "abc123",
         "--accept",
@@ -65,7 +79,7 @@ fn a_device_and_acceptance_criteria_can_be_named() {
     assert_eq!(device.as_deref(), Some("abc123"));
     assert_eq!(accept, ["Wi-Fi is on", "The network list is showing"]);
     assert_eq!(steps, 20);
-    assert!((floors.for_operation(Operation::Tap).get() - 0.75).abs() < f64::EPSILON);
+    assert!((floor.get() - 0.75).abs() < f64::EPSILON);
 }
 
 /// A floor outside 0..=1 is not a probability, and a step limit of zero would
@@ -119,7 +133,7 @@ fn devices_and_help_are_their_own_subcommands() {
 /// options, which is the only way to pursue one starting with a dash.
 #[test]
 fn a_goal_can_follow_the_end_of_options() {
-    let Invocation::Run { goal, .. } = parsed(&["--", "--not-a-flag"]) else {
+    let Invocation::Run(RunRequest { goal, .. }) = parsed(&["--", "--not-a-flag"]) else {
         panic!("expected a run");
     };
     assert_eq!(&*goal, "--not-a-flag");
@@ -161,7 +175,7 @@ fn looking_at_a_screen_takes_no_goal() {
 /// wrongly rather than cheaply. Observed on a launcher, at step one.
 #[test]
 fn a_lowered_floor_does_not_let_a_run_quit_on_a_guess() {
-    let Invocation::Run { floors, .. } = parse([
+    let Invocation::Run(request) = parse([
         "--floor".to_owned(),
         "0.2".to_owned(),
         "transfer some money".to_owned(),
@@ -169,6 +183,7 @@ fn a_lowered_floor_does_not_let_a_run_quit_on_a_guess() {
     .expect("parses") else {
         panic!("a goal is a run");
     };
+    let floors = request.floors();
 
     assert!((floors.for_operation(Operation::Tap).get() - 0.2).abs() < f64::EPSILON);
     assert!(
@@ -185,7 +200,7 @@ fn a_lowered_floor_does_not_let_a_run_quit_on_a_guess() {
 /// everywhere, never less of it somewhere.
 #[test]
 fn a_raised_floor_raises_the_costly_actions_too() {
-    let Invocation::Run { floors, .. } = parse([
+    let Invocation::Run(request) = parse([
         "--floor".to_owned(),
         "0.9".to_owned(),
         "transfer some money".to_owned(),
@@ -193,6 +208,7 @@ fn a_raised_floor_raises_the_costly_actions_too() {
     .expect("parses") else {
         panic!("a goal is a run");
     };
+    let floors = request.floors();
 
     assert!((floors.for_operation(Operation::Blocked).get() - 0.9).abs() < f64::EPSILON);
     assert!((floors.for_operation(Operation::Tap).get() - 0.9).abs() < f64::EPSILON);
@@ -204,7 +220,7 @@ fn a_raised_floor_raises_the_costly_actions_too() {
 /// the thing being looked for.
 #[test]
 fn the_app_a_goal_is_about_can_be_named_on_the_command_line() {
-    let Invocation::Run { app, .. } =
+    let Invocation::Run(RunRequest { app, .. }) =
         parsed(&["--app", "com.example.wallet", "Transfer fifty pesos"])
     else {
         panic!("a goal is a run");
@@ -217,7 +233,7 @@ fn the_app_a_goal_is_about_can_be_named_on_the_command_line() {
 /// takes the app from the screen in front of it.
 #[test]
 fn naming_the_app_is_optional() {
-    let Invocation::Run { app, .. } = parsed(&["Transfer fifty pesos"]) else {
+    let Invocation::Run(RunRequest { app, .. }) = parsed(&["Transfer fifty pesos"]) else {
         panic!("a goal is a run");
     };
 
@@ -229,7 +245,7 @@ fn naming_the_app_is_optional() {
 /// that is a person at a terminal, a scripted run cannot finish unattended.
 #[test]
 fn text_for_a_field_can_be_supplied_on_the_command_line() {
-    let Invocation::Run { texts, .. } = parsed(&[
+    let Invocation::Run(RunRequest { texts, .. }) = parsed(&[
         "--text",
         "Password=hunter2",
         "--text",
@@ -251,7 +267,9 @@ fn text_for_a_field_can_be_supplied_on_the_command_line() {
 /// The value may hold an `=`, so only the first one separates.
 #[test]
 fn only_the_first_equals_separates_a_field_from_its_text() {
-    let Invocation::Run { texts, .. } = parsed(&["--text", "Formula=a=b", "fill it in"]) else {
+    let Invocation::Run(RunRequest { texts, .. }) =
+        parsed(&["--text", "Formula=a=b", "fill it in"])
+    else {
         panic!("a goal is a run");
     };
 
@@ -268,7 +286,7 @@ fn text_without_a_field_is_rejected() {
 /// keypad as one string.
 #[test]
 fn steps_and_keys_can_be_given_on_the_command_line() {
-    let Invocation::Run { plan, keys, .. } = parsed(&[
+    let Invocation::Run(RunRequest { plan, keys, .. }) = parsed(&[
         "--then",
         "Log in",
         "--then",
@@ -317,12 +335,12 @@ fn a_single_word_that_is_not_a_command_is_refused_not_pursued() {
         Err(jev_pilot::cli::CliError::NotACommand(word)) if word == "versoin"
     ));
 
-    let Invocation::Run { goal, .. } = parsed(&["--", "logout"]) else {
+    let Invocation::Run(RunRequest { goal, .. }) = parsed(&["--", "logout"]) else {
         panic!("a goal after -- is a goal");
     };
     assert_eq!(&*goal, "logout");
 
-    let Invocation::Run { goal, .. } = parsed(&["open settings"]) else {
+    let Invocation::Run(RunRequest { goal, .. }) = parsed(&["open settings"]) else {
         panic!("a sentence is a goal");
     };
     assert_eq!(&*goal, "open settings");
@@ -332,7 +350,7 @@ fn a_single_word_that_is_not_a_command_is_refused_not_pursued() {
 
 fn browser_of(invocation: Invocation) -> Option<BrowserTarget> {
     match invocation {
-        Invocation::Run { browser, .. }
+        Invocation::Run(RunRequest { browser, .. })
         | Invocation::Observe { browser, .. }
         | Invocation::Devices { browser } => browser,
         other => panic!("no browser on {other:?}"),
@@ -566,7 +584,7 @@ fn bad_browser_values_are_refused() {
         assert!(
             matches!(
                 parse(words.iter().map(|w| (*w).to_owned())),
-                Err(CliError::BadValue { .. })
+                Err(CliError::BadValue { .. } | CliError::ForeignEndpoint(_))
             ),
             "{words:?} is refused"
         );
@@ -615,10 +633,7 @@ fn an_endpoint_must_be_a_local_websocket() {
                     ]
                     .map(str::to_owned)
                 ),
-                Err(CliError::BadValue {
-                    flag: "--endpoint",
-                    ..
-                })
+                Err(CliError::ForeignEndpoint(_))
             ),
             "{endpoint} is refused"
         );

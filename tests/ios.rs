@@ -5,7 +5,7 @@
 //! nothing about real hardware; see the caveat on [`jev_pilot::platform::Ios`].
 
 use jev_pilot::act::{Catalog, Operation};
-use jev_pilot::platform::{Ios, Platform};
+use jev_pilot::platform::Ios;
 
 const SCREEN: &str = r#"
 <XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Settings"

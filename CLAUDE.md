@@ -45,7 +45,10 @@ node --test 'extension/test/*.test.js'
   and the code uses let-chains (1.88).
 - The tests are pure and need no device, browser or API key. The loop runs against a scripted
   `Judge`, `adb` invocations are tested as argument vectors, and hierarchy parsing uses the XML
-  dumps in `tests/fixtures/`. DevTools traffic is checked as JSON messages over a scripted wire;
+  dumps in `tests/fixtures/`. Whole Android runs (`tests/link.rs`) are played through a scripted
+  `Host` against the conversations in `tests/fixtures/helper/` (its `README.md` gives the format):
+  every adb call, request and wait must be the next turn, so a wait is checked and never spent. DevTools traffic is checked as JSON messages over a scripted wire
+  (`tests/scripted/mod.rs`, shared by `tests/cdp.rs` and `tests/session.rs`);
   `tests/fixtures/cdp/` holds a real Chrome's replies (how to record them again is at the top of
   `tests/cdp.rs`), and `tests/fixtures/browser/` holds page reads for the Browser platform.
   `tests/fixtures/extension/` holds recorded bridge conversations (its `README.md` gives the
@@ -84,24 +87,53 @@ screen, and the loop does not know which it is driving.
 - **`pilot`**: the synchronous loop. `Judge` is the seam that tests script. `Escalate` is where
   impasses go. An escalation answers with an index into the same catalog Jev saw and can never
   build an action of its own. Asking Jev again about an unchanged screen is pointless, because it
-  gives the same distribution.
-- **`platform`**: `Platform` covers only hierarchy parsing and the system gestures available. The
-  Android reader is verified on a Pixel 8 Pro. The iOS reader has never run on hardware, and its
-  fixture was written by hand.
-- **`device`**: `Device` turns an `Act` into a `Command`. The `Device::Command` enum is
+  gives the same distribution. `pilot::unsure::Unsure` is the desk-only judge
+  (`JEV_PILOT_DESK_ONLY`): sure of nothing, so every step goes to the desk; `Asking` picks it or a
+  real judge per run. What a run remembers of its own progress (where it has been, what
+  it did, how many acts in a row changed nothing, how far a keypad has got, and the words the
+  judge is told about the last step) is `pilot::memory::Memory`: `pursue` tells it `arrive` and
+  `end(Ended)` once per step and asks it pure questions (`would_repeat`, `patience`,
+  `may_scroll`, `look_again`), and `tests/memory.rs` tests it with no device or judge. The
+  keys of a PIN stay in `Pilot`, zeroized; the memory holds only the count.
+- **`platform`**: `Platform` is a kind of device's name and the operations it can carry out
+  (`name`, `operations`), and nothing about reading screens. The readers are each device's own:
+  `Android::parse_hierarchy` and `Ios::parse_hierarchy` are inherent methods, and the browser
+  reads a `PageRead` with `Browser::snapshot_from` (a browser fixture is a `PageRead` in JSON,
+  deserialised by the test). The Android reader is verified on a Pixel 8 Pro. The iOS reader has
+  never run on hardware, and its fixture was written by hand.
+- **`device`**: `Device` turns an `Act` into a `Command`. It also answers for its platform:
+  `Device::platform()` is required (not defaulted, so a wrapping adapter such as `Session` must
+  pass it on), and `Pilot::new(device, judge)` takes the operations and the platform's name from
+  it, so a device and another platform's gestures cannot be paired. `Catalog::for_screen` still
+  takes a platform explicitly, so tests can pair a screen with any platform. The `Device::Command` enum is
   deliberately *not* `#[non_exhaustive]`, so a new gesture must be handled by every adapter. The
   browser-only commands `Press`/`Fill` (a point plus the engine's opaque node key), `Navigate`,
   `SwitchTab` and `Dialog` are answered with an `Unsupported` error by the phone adapters.
-  `Device::outcome()` (defaulted to `None`) says what the last command did; the pilot puts it in
-  the next step's previous action and in the transcript. `Device::refused()` (defaulted to `false`)
-  says a browser refused the command at click time: it was never made, so it is neither a repeat
-  nor an action taken.
-  `adb.rs` shells out to `adb`, and its argument building (remote shell quoting, the ASCII limit of
-  `input text`) is pure. `helper.rs` handles the on-device accessibility helper (about 50ms per
-  read, against about 2.5s for `uiautomator dump`). The reader is chosen once per run, because a
-  `uiautomator dump` unbinds the helper's accessibility service.
+  `Device::perform` returns a `Performed`: `Done`, `Said(words)` (what the device saw the
+  command do; the pilot puts it in the next step's previous action and in the transcript) or
+  `Refused(reason)` (a browser refused it at click time: it was never made, so it is neither a
+  repeat nor an action taken). A refusal is an outcome and the run goes on; an error ends it.
+  Phones always answer `Done`. `BrowserDevice` builds the value from the engine's own
+  `outcome()`/`refused()` straight after the command, and a refusal wins over a navigation.
+  `adb.rs` builds `adb` invocations as pure argument vectors (remote shell quoting, the ASCII
+  limit of `input text`), and `AdbDevice<H: Host = Machine>` runs them through `host::Host`: run
+  adb, hold and release a long-running adb, make one loopback request (a status is an answer, so a
+  refused token is a 401 read as a number), and pause. `Machine` is the real host; tests script
+  one. `link::HelperLink` decides how a screen is read across three readers (the helper, about
+  50ms; the privileged reader for a window withheld from it, about 200ms; `uiautomator dump`, about
+  2.5s), holds the helper's tunnel and session token, pushes the token again once on a 401, and
+  delivers helper gestures; `AdbDevice` keeps the shell gestures, display size, navigation mode
+  and installing. `helper.rs` holds the helper's constants, provisioning, ping and gesture bodies.
+  The reader is chosen once per run, because a `uiautomator dump` unbinds the helper's
+  accessibility service; a withheld screen is borrowed for that screen alone. Opening the link
+  never installs anything.
 - **`desk`**: where an impasse question goes. The terminal (stdin) and `<desk>/answer.json` are
   both live, and whichever answers first wins. A blank stdin line means "check the desk now".
+  The folder has two ends: `Desk` is the run's (it asks, `record`s each step to `steps.jsonl`,
+  and `close`s with `ending.json`, an ending or a failure), and `Attendant` is the answering
+  end (`fresh`, `standing`, `answer` with its nudge, `withdraw`). Both start a desk empty. The
+  layout (`ask.json`, `answer.json`, `steps.jsonl`, `ending.json` and their JSON) is a public
+  contract: files may be added, never renamed, reshaped or removed.
 - **`platform::page`** (feature `browser`): the `PageRead`, the engine-neutral contract between a
   browser engine and the Browser platform. Nodes are in paint order, with boxes in viewport CSS
   pixels; a same-origin frame's nodes follow their iframe, and a dialog's follow the dialog. A
@@ -131,6 +163,14 @@ screen, and the loop does not know which it is driving.
     failure; `launch` starts a fresh browser on a throwaway profile that holds a file lock for as
     long as its run lives, so a profile whose lock is free belongs to a run that has gone;
     `device` is `BrowserDevice`, the `Device` over any engine.
+  - `session` turns a wire the caller has opened into the device a run drives, in three states
+    that come in order: `Opened::prove` asks `Browser.getVersion` before anything else and gives
+    `Proved` (its tabs; `close` for a listing) only from Chrome, and `Proved::drive` applies the
+    tab rule (`--open` on the owner's browser opens a new tab; a fresh browser's one blank tab is
+    the run's; otherwise the `--tab` one) and gives `Session`, the `Device`. A browser the run
+    started rides along as a type parameter whose `Drop` reaps it; a session closes it, reaps it,
+    and only then lets the engine detach. `main.rs` keeps opening the wire per mode, `Started`
+    and the Ctrl-C handler, because a process-wide signal handler is a program's business.
   - `bridge` is the protocol between a run, the host and the extension (message types, framing,
     size limits, the nonce handshake, the pinned extension ID and its manifest `key`);
     `extension` translates CDP to bridge frames and back, and `ExtensionWire` is a `Wire` over any
@@ -165,7 +205,14 @@ screen, and the loop does not know which it is driving.
   maps to `--browser extension --sites-only`. Stopping a run kills its process, so the
   server then removes the fresh profile and browser it left (`launch::reap_run`). `start_run` and
   `answer_run` block for up to about 45s and return the run's question, its ending, or "still
-  working". The server does not use sampling (see the README for why).
+  working". Each run's desk is an `Attendant`; a run is over when its `ending.json` says so, and
+  one that exits without writing one is reported over with the end of its `run.log` (the
+  child's output, which the server alone names).
+  A finished run stays known to `run_status` until the next run on its target starts or it is
+  stopped. `start_run` turns its arguments into a checked `RunRequest` (`StartArgs::request`), so
+  what the run would refuse is refused before anything starts, and the server sets the desk and runs
+  `request.to_args()`; the looks build their `Invocation` the same way. Forcing `--sites-only` and a
+  look's 40s wait for Allow are MCP's own policy, set on the `BrowserFlags`. The server does not use sampling (see the README for why).
 - **`secret`**: secret references. `secret:<name>` wherever words are typed (`--text`, `--keys`,
   an answer's text) is looked up when typed, through the `Resolve` seam: the `Store` (the macOS
   Keychain behind the `keychain` feature; `MemoryStore` in tests) first, then a provider command
@@ -177,9 +224,17 @@ screen, and the loop does not know which it is driving.
   the model never sees them. The real-Keychain test is `#[ignore]`d: `cargo test --all-features
   --test secret -- --ignored`.
 - **`cli`**: a hand-written argument parser (no clap). Parsing is kept separate from execution so
-  it can be tested. The browser flags parse into an optional `BrowserTarget` on `Run`, `Observe`
-  and `Devices`; `main.rs` connects once (attach mode raises Chrome's prompt on every handshake,
-  so it never probes or retries), checks the endpoint is Chrome, and runs the same loop. The
+  it can be tested. A run is one `RunRequest` (`Invocation::Run(RunRequest)`), and it carries the one
+  `floor` given, with `floors()` derived from it. The writer sits beside the parser:
+  `RunRequest::to_args` and `Invocation::to_args` (a run, `observe`, `devices`, `helper`; `None` for the
+  rest) obey `parse(r.to_args()) == Run(r)`, which `tests/request.rs` checks over every field, and
+  `checked()` holds a value built elsewhere to it by parsing its own line. A new run option goes in
+  `RunRequest`, `parse` and `to_args` together, and in that test's table. `BrowserFlags` is the
+  browser flags' raw form, public so that another program fills it in and `target()` applies the
+  mode rules. The browser flags parse into an optional `BrowserTarget` on `Run`, `Observe`
+  and `Devices`; `main.rs` opens the wire once (attach mode raises Chrome's prompt on every
+  handshake, so it never probes or retries), hands it to `browser::session`, which checks the
+  endpoint is Chrome, and runs the same loop. The
   `extension` subcommand (`install`, `status`, `uninstall`, `log`, `policy sites
   add|remove <origin>`, `policy owner-tabs group|never`, `policy run-tabs keep|close`) and host mode parse into their own
   `Invocation`s.

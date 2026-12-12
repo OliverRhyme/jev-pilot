@@ -1169,9 +1169,15 @@ impl<W: Wire> CdpEngine<W> {
     }
 
     /// The final outcome line, from what was seen while the command ran.
+    ///
+    /// A refusal stands whatever the page did meanwhile: the tap was never
+    /// made, so a navigation seen while settling was not its doing, and
+    /// telling the judge it navigated would have it believe the tap worked.
     fn conclude(&mut self) {
         let seen = std::mem::take(&mut self.seen);
-        let line = if let Some(message) = seen.dialog {
+        let line = if self.refused {
+            self.outcome.take()
+        } else if let Some(message) = seen.dialog {
             Some(format!("a dialog opened: {message}").into())
         } else if let Some(title) = seen.new_tab {
             Some(format!("opened a new tab: {title}").into())

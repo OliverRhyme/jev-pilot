@@ -264,7 +264,7 @@ That different judge is the `Escalate` trait — where a System Two model, or a
 person, belongs:
 
 ```rust
-let mut pilot = Pilot::new(device, judge, &Android)
+let mut pilot = Pilot::new(device, judge)
     .requiring(Confidence::new(0.6).unwrap())
     .escalating_to(|impasse: &Impasse<'_>| {
         // impasse.rows, impasse.operations, impasse.because, impasse.previous
@@ -402,6 +402,24 @@ wired up yet.
 Every tool runs the `jev-pilot` binary rather than driving the loop in-process,
 so the server cannot drift from the command line it is a face for, and an
 answer written over MCP lands in the same desk a person at a terminal writes to.
+A call becomes the same request the command line is read into, and is checked by
+reading the command line it writes back, so a run the command line would refuse
+is refused before any process starts, in the command line's own words.
+
+The desk is a folder, and its files are the whole of what passes between a run
+and whatever answers it from outside, so any program can do what the server
+does by watching it:
+
+| File | Written by | What it holds |
+| --- | --- | --- |
+| `ask.json` | the run | the question it is waiting on; there only while it waits |
+| `answer.json` | the answerer | the answer, as `answer_run` takes it |
+| `steps.jsonl` | the run | one JSON line per step taken |
+| `ending.json` | the run | written once at the end: `ending`, `actions` and sometimes `note`, or `failed` with the reason a run could not go on |
+
+A run starts its desk empty, so nothing an earlier run left there passes for
+its own. These names and shapes are kept as they are: files may be added beside
+them, but none is renamed, reshaped or removed.
 
 ## Reading the screen quickly
 
@@ -426,7 +444,7 @@ A verdict of success can be refused by acceptance criteria — specific claims
 that must hold before the run is allowed to report success:
 
 ```rust
-let mut pilot = Pilot::new(device, judge, &Android)
+let mut pilot = Pilot::new(device, judge)
     .confirming([
         "A video is currently playing",
         "The thing playing is a full-length video rather than a Short",
@@ -452,9 +470,11 @@ three things at once has no coherent yes.
 
 ## Platforms
 
-`Platform` abstracts the only two things that actually differ: how a hierarchy
-is spelled, and which system gestures exist. Android has a system Back button;
-iOS does not, so an iOS catalog never offers one.
+`Platform` is what a kind of device is called and which system gestures it has.
+Android has a system Back button; iOS does not, so an iOS catalog never offers
+one. How a screen is spelled is the device's own business: each reader belongs
+to the device that has such a description (a UIAutomator dump, an XCUITest
+hierarchy, a page read), and the device names its platform to the run.
 
 | | Hierarchy | System gestures | Status |
 |---|---|---|---|

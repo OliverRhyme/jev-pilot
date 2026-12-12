@@ -350,7 +350,7 @@ fn mass_split_across_rows_of_different_names_stays_uncertainty() {
 
 mod browser {
     use jev_pilot::act::{Catalog, Decision, DialogReply, Indecision, Operation};
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{
         Bounds, Dialog, DialogKind, Element, NodeKey, Snapshot, Tab, TabKey,
     };
@@ -378,9 +378,6 @@ mod browser {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
 
@@ -586,7 +583,7 @@ mod browser {
 mod browser_heads {
     use jev_pilot::act::{Act, Catalog, Decision, Floors, Indecision, Operation};
     use jev_pilot::judgment::Confidence;
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{Bounds, Element, Snapshot, Tab, TabKey};
     use jev_pilot::step::{StepAnswers, StepQuestions};
 
@@ -605,9 +602,6 @@ mod browser_heads {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
 

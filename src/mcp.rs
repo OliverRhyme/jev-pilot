@@ -42,6 +42,10 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::cli::{BrowserFlags, BrowserMode, CliError, Invocation, RunRequest};
+use crate::desk::{Answered, Attendant, DeskState};
+use crate::judgment::Confidence;
+
 /// Which run a call is about, when more than one is going.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct Which {
@@ -152,6 +156,146 @@ pub struct StartArgs {
     pub floor: Option<f64>,
 }
 
+impl BrowserArgs {
+    /// The command line's browser flags for this argument.
+    ///
+    /// The owner's tabs reach another agent here, not the owner, so attach
+    /// and extension mode always name them by site alone.
+    fn flags(self) -> BrowserFlags {
+        let sites_only = matches!(self.mode.as_str(), "attach" | "extension");
+        BrowserFlags {
+            mode: Some(self.mode),
+            channel: self.channel,
+            endpoint: self.endpoint,
+            chrome: self.chrome,
+            headless: self.headless == Some(true),
+            sites_only,
+            tab: self.tab,
+            open: self.open,
+            ..BrowserFlags::default()
+        }
+    }
+}
+
+/// The browser flags for a look at `browser`, if any.
+///
+/// Each look is a new connection, so in attach mode the owner clicks Allow
+/// again; a client gives up long before the command line's two minutes.
+fn look_at(browser: Option<BrowserArgs>) -> BrowserFlags {
+    let Some(browser) = browser else {
+        return BrowserFlags::default();
+    };
+    let attach = browser.mode == "attach";
+    BrowserFlags {
+        allow_wait: attach.then_some(ALLOW_WAIT_FOR_A_LOOK),
+        ..browser.flags()
+    }
+}
+
+impl ObserveArgs {
+    /// The `observe` this call asks for, checked as the command line would
+    /// check it.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about it, such as a device
+    /// and a browser both named.
+    pub fn invocation(self) -> Result<Invocation, CliError> {
+        Invocation::Observe {
+            device: self.device,
+            browser: look_at(self.browser).target()?,
+        }
+        .checked()
+    }
+}
+
+impl DevicesArgs {
+    /// The `devices` this call asks for, checked as the command line would
+    /// check it.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about its browser.
+    pub fn invocation(self) -> Result<Invocation, CliError> {
+        Invocation::Devices {
+            browser: look_at(self.browser).target()?,
+        }
+        .checked()
+    }
+}
+
+impl HelperArgs {
+    /// The `helper` this call asks for: a report, or an install only when
+    /// asked, because installing puts an app on somebody's phone.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about it.
+    pub fn invocation(self) -> Result<Invocation, CliError> {
+        Invocation::Helper {
+            device: self.device,
+            install: self.install == Some(true),
+        }
+        .checked()
+    }
+}
+
+impl StartArgs {
+    /// The run this call asks for, checked as the command line would check
+    /// it, so that a run it would refuse is refused before anything starts.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about the run: a value that
+    /// flag does not take, a browser flag of another mode, a device and a
+    /// browser both named, a malformed secret reference, a field name
+    /// holding `=`.
+    pub fn request(self) -> Result<RunRequest, CliError> {
+        let Self {
+            goal,
+            device,
+            browser,
+            urls,
+            app,
+            accept,
+            text,
+            plan,
+            keys,
+            steps,
+            floor,
+        } = self;
+        let flags = match browser {
+            Some(browser) => browser.flags(),
+            None => BrowserFlags::default(),
+        };
+        let browser = BrowserFlags {
+            urls: urls.unwrap_or_default(),
+            ..flags
+        }
+        .target()?;
+        let mut request = RunRequest {
+            device,
+            browser,
+            app: app.map(Into::into),
+            accept: accept.unwrap_or_default(),
+            texts: text
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(field, words)| (field.into(), words.into()))
+                .collect(),
+            plan: plan.unwrap_or_default(),
+            keys,
+            ..RunRequest::new(goal)
+        };
+        if let Some(steps) = steps {
+            request.steps = steps;
+        }
+        if let Some(floor) = floor {
+            request.floor = Confidence::new(floor).ok_or_else(|| CliError::BadValue {
+                flag: "--floor",
+                got: floor.to_string(),
+            })?;
+        }
+        request.checked()
+    }
+}
+
 /// What answering a run takes.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct AnswerArgs {
@@ -197,10 +341,20 @@ impl Pilot {
         }
     }
 
-    /// Which run a call is about, given what it said and what is in flight.
+    /// A way to ask, while waiting, whether a run's process has ended.
+    ///
+    /// The lock is taken for each look and given back at once, never held
+    /// across the wait.
+    fn watch(&self, run: &str) -> impl FnMut() -> Option<std::process::ExitStatus> + use<> {
+        let sessions = Arc::clone(&self.sessions);
+        let run = run.to_owned();
+        move || sessions.lock().ok()?.exited(&run)
+    }
+
+    /// Which run a call is about, given what it said and what is known.
     fn resolve(&self, device: Option<&str>) -> Result<String, String> {
-        let mut sessions = self.sessions.lock().map_err(|_| poisoned())?;
-        let running = sessions.still_running();
+        let sessions = self.sessions.lock().map_err(|_| poisoned())?;
+        let running = sessions.known();
         which_run(
             device,
             &running.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -217,6 +371,15 @@ fn ran(args: &[String]) -> CallToolResult {
     match run_pilot(args) {
         Ok(said) => CallToolResult::success(vec![ContentBlock::text(said)]),
         Err(error) => refused(&format!("could not run jev-pilot: {error}")),
+    }
+}
+
+/// Run a look's command line, or say why the command line would refuse it.
+fn look(call: Result<Invocation, CliError>) -> CallToolResult {
+    match call.map(|call| call.to_args()) {
+        Ok(Some(line)) => ran(&line),
+        Ok(None) => refused("this call has no command line"),
+        Err(error) => refused(&format!("jev-pilot would refuse this: {error}")),
     }
 }
 
@@ -240,11 +403,7 @@ impl Pilot {
         annotations(title = "Look at the screen", read_only_hint = true)
     )]
     pub async fn observe(&self, Parameters(args): Parameters<ObserveArgs>) -> CallToolResult {
-        let arguments = to_value(&args);
-        match invocation("observe", &arguments) {
-            Ok(line) => ran(&line),
-            Err(said) => refused(&said),
-        }
+        look(args.invocation())
     }
 
     /// List the devices attached to this machine.
@@ -254,11 +413,7 @@ impl Pilot {
         annotations(title = "List devices", read_only_hint = true)
     )]
     pub async fn devices(&self, Parameters(args): Parameters<DevicesArgs>) -> CallToolResult {
-        let arguments = to_value(&args);
-        match invocation("devices", &arguments) {
-            Ok(line) => ran(&line),
-            Err(said) => refused(&said),
-        }
+        look(args.invocation())
     }
 
     /// Report on the on-device helper, and install it when asked.
@@ -269,10 +424,7 @@ impl Pilot {
         annotations(title = "The screen-reading helper", read_only_hint = false)
     )]
     pub async fn helper(&self, Parameters(args): Parameters<HelperArgs>) -> CallToolResult {
-        match invocation("helper", &to_value(&args)) {
-            Ok(line) => ran(&line),
-            Err(said) => refused(&said),
-        }
+        look(args.invocation())
     }
 
     /// Drive the device towards a goal.
@@ -295,19 +447,19 @@ impl Pilot {
         &self,
         Parameters(args): Parameters<StartArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let arguments = to_value(&args);
-        let line = match invocation("start_run", &arguments) {
-            Ok(line) => line,
-            Err(said) => return Ok(refused(&said)),
+        let request = match args.request() {
+            Ok(request) => request,
+            Err(error) => return Ok(refused(&format!("jev-pilot would refuse this: {error}"))),
         };
 
-        let (name, desk) = match self.launch(line, &run_key(&arguments)) {
+        let (name, desk) = match self.launch(request) {
             Ok(run) => run,
             Err(said) => return Ok(said),
         };
+        let exited = self.watch(&name);
         Ok(waited(
             &name,
-            until_it_wants_something(&desk, patience(), None).await,
+            until_it_wants_something(&desk, patience(), None, exited).await,
         ))
     }
 
@@ -316,16 +468,14 @@ impl Pilot {
     /// Apart from the tool it serves so that the lock on the sessions is taken
     /// and given back here, with no waiting in between: a guard held across a
     /// wait would keep every other call out for as long as this one waits.
-    fn launch(
-        &self,
-        mut line: Vec<String>,
-        name: &str,
-    ) -> Result<(String, std::path::PathBuf), CallToolResult> {
+    fn launch(&self, mut request: RunRequest) -> Result<(String, Attendant), CallToolResult> {
+        let name = run_key(&request);
         let Ok(mut sessions) = self.sessions.lock() else {
             return Err(refused(&poisoned()));
         };
         let busy = sessions.still_running();
-        if let Some(already) = busy_with(name, &busy.iter().map(String::as_str).collect::<Vec<_>>())
+        if let Some(already) =
+            busy_with(&name, &busy.iter().map(String::as_str).collect::<Vec<_>>())
         {
             return Err(refused(&format!(
                 "{already} is already being driven. Watch it with run_status, answer it with \
@@ -333,28 +483,29 @@ impl Pilot {
             )));
         }
 
-        let name = name.to_owned();
-        let desk = std::env::temp_dir().join(format!(
+        let desk = match Attendant::fresh(std::env::temp_dir().join(format!(
             "jev-pilot-mcp-{}",
             name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-        ));
-        if let Err(error) = std::fs::create_dir_all(&desk) {
-            return Err(refused(&format!(
-                "could not make a desk for {name}: {error}"
-            )));
-        }
-        line = with_desk(line, &desk);
+        ))) {
+            Ok(desk) => desk,
+            Err(error) => {
+                return Err(refused(&format!(
+                    "could not make a desk for {name}: {error}"
+                )));
+            }
+        };
+        request.desk = Some(desk.dir().to_path_buf());
 
-        // Kept, because it is where the run says what it is doing and how it
-        // ended. Thrown away, a finished run could not say how it went.
-        let log = std::fs::File::create(desk.join("run.log"))
+        // Kept, because it is where the run says what it is doing, and the
+        // only account of a run that died before it could write its ending.
+        let log = std::fs::File::create(desk.dir().join(RUN_LOG))
             .and_then(|log| log.try_clone().map(|complaints| (log, complaints)));
         let Ok((log, complaints)) = log else {
             return Err(refused(&format!("could not keep a log for {name}")));
         };
 
         match std::process::Command::new(binary())
-            .args(&line)
+            .args(request.to_args())
             // Kept open, not because a run reads anything from it, but
             // because it is how an answer written to the desk is announced.
             .stdin(std::process::Stdio::piped())
@@ -385,12 +536,13 @@ impl Pilot {
             Ok(run) => run,
             Err(said) => return Ok(refused(&said)),
         };
-        let Ok(sessions) = self.sessions.lock() else {
+        let Ok(mut sessions) = self.sessions.lock() else {
             return Ok(refused(&poisoned()));
         };
+        let exited = sessions.exited(&run);
         match sessions.desk_of(&run) {
             Some(desk) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                status_of(desk),
+                status_of(desk, exited),
             )])),
             None => Ok(refused(&format!("no run on {run}"))),
         }
@@ -422,17 +574,18 @@ impl Pilot {
                 "an answer needs an operation, a target or some text; this one said nothing",
             ));
         };
-        // Read before the answer is written, so the question being replaced is
-        // known and cannot be handed back as a new one.
-        let (desk, asked) = match self.accept(&run, &answer) {
+        // The question being replaced is kept, so it cannot be handed back as
+        // a new one.
+        let (desk, answered) = match self.accept(&run, &answer) {
             Ok(both) => both,
             Err(said) => return Ok(said),
         };
         // Waited on for the same reason as starting one: the next question
         // arrives as the result of the answer that led to it.
+        let exited = self.watch(&run);
         Ok(waited(
             &run,
-            until_it_wants_something(&desk, patience(), asked.as_deref()).await,
+            until_it_wants_something(&desk, patience(), Some(&answered), exited).await,
         ))
     }
 
@@ -444,24 +597,27 @@ impl Pilot {
         &self,
         run: &str,
         answer: &serde_json::Value,
-    ) -> Result<(std::path::PathBuf, Option<String>), CallToolResult> {
+    ) -> Result<(Attendant, Answered), CallToolResult> {
         let Ok(mut sessions) = self.sessions.lock() else {
             return Err(refused(&poisoned()));
         };
-        let Some(desk) = sessions.desk_of(run) else {
+        let Some(desk) = sessions.desk_of(run).cloned() else {
             return Err(refused(&format!("no run on {run}")));
         };
-        let desk = desk.to_path_buf();
-        // Read before the answer is written: this is the question being
-        // answered, and waiting must not hand it back as a new one.
-        let asked = std::fs::read_to_string(desk.join("ask.json")).ok();
-        if let Err(error) = std::fs::write(desk.join("answer.json"), answer.to_string()) {
-            return Err(refused(&format!("could not answer {run}: {error}")));
+        // An answer to a run that has gone would sit on its desk until the
+        // next run there read it as its own.
+        if let Some(status) = sessions.exited(run) {
+            return Err(refused(&format!(
+                "the run on {run} is over, so there is nothing to answer.\n\n{}",
+                how_it_ended(&desk, Some(status)).unwrap_or_default()
+            )));
         }
-        // Written first, so the run finds the answer already there when it
-        // looks. A nudge that arrived first would send it to an empty desk.
-        sessions.nudge(run);
-        Ok((desk, asked))
+        match desk.answer(answer, || {
+            sessions.nudge(run);
+        }) {
+            Ok(answered) => Ok((desk, answered)),
+            Err(error) => Err(refused(&format!("could not answer {run}: {error}"))),
+        }
     }
 
     /// End a run that is still going.
@@ -704,26 +860,26 @@ pub enum Waited {
 /// the call open until the run finished would trip a client's own timeout and
 /// lose the run behind it.
 ///
-/// `answered` is the question the caller has just replied to, when it has. A
-/// run clears its desk in its own time, so for a moment after an answer is
-/// written the question it answers is still lying there, and reporting it
-/// would have the caller answer the same impasse for ever.
+/// `answered` is what the caller has just replied to, when it has: the desk
+/// does not hand that question back as a new one.
 pub async fn until_it_wants_something(
-    desk: &std::path::Path,
+    desk: &Attendant,
     patience: std::time::Duration,
-    answered: Option<&str>,
+    answered: Option<&Answered>,
+    mut exited: impl FnMut() -> Option<std::process::ExitStatus>,
 ) -> Waited {
     let deadline = std::time::Instant::now() + patience;
     loop {
-        // `ask.json` is written when a run stops to ask and taken away once it
-        // has been answered, so its being there is the question.
-        if let Ok(question) = std::fs::read_to_string(desk.join("ask.json"))
-            && answered != Some(question.as_str())
-        {
-            return Waited::Asking(question);
+        // First, because a run that has gone says nothing more: a question it
+        // left has nobody to read the answer, and one that died without an
+        // ending would otherwise be waited on as if it were working.
+        if let Some(status) = exited() {
+            return Waited::Ended(how_it_ended(desk, Some(status)).unwrap_or_default());
         }
-        if let Some(how) = ended(desk) {
-            return Waited::Ended(how);
+        match answered.map_or_else(|| desk.standing(), |answered| desk.standing_after(answered)) {
+            DeskState::Asking(question) => return Waited::Asking(question),
+            DeskState::Over(how) => return Waited::Ended(how),
+            DeskState::Working => (),
         }
         if std::time::Instant::now() >= deadline {
             return Waited::StillGoing;
@@ -732,15 +888,38 @@ pub async fn until_it_wants_something(
     }
 }
 
-/// How a run ended, if it has.
+/// How a run ended, if it has: the ending it left on its desk, or, for a
+/// process that is gone without leaving one, its exit and the last of what it
+/// said.
 ///
-/// Read from what the run itself printed. The line is the last thing it says
-/// and the only place the ending is written down.
-fn ended(desk: &std::path::Path) -> Option<String> {
-    let said = std::fs::read_to_string(desk.join("run.log")).ok()?;
-    let from = said.find("\nending : ")?;
-    Some(said[from..].trim().to_owned())
+/// A run refused by the command line, one whose device or browser could not
+/// be reached, and one that was killed all exit before they can write an
+/// ending, and the reason is in their last words.
+fn how_it_ended(desk: &Attendant, exited: Option<std::process::ExitStatus>) -> Option<String> {
+    if let DeskState::Over(how) = desk.standing() {
+        return Some(how);
+    }
+    exited.map(|status| {
+        let said = std::fs::read_to_string(desk.dir().join(RUN_LOG)).unwrap_or_default();
+        let lines: Vec<&str> = said.lines().collect();
+        let tail = lines[lines.len().saturating_sub(LAST_WORDS)..].join("\n");
+        let tail = if tail.trim().is_empty() {
+            "(it said nothing)".to_owned()
+        } else {
+            tail
+        };
+        format!("it stopped without finishing ({status}). The last of what it said:\n{tail}")
+    })
 }
+
+/// How many lines of a dead run's log are shown.
+const LAST_WORDS: usize = 20;
+
+/// What a run the server started said, beside its desk.
+///
+/// The run's own output rather than part of the desk: only a run started here
+/// has one, and it is read only when a run is gone without an ending.
+const RUN_LOG: &str = "run.log";
 
 /// How often a waited-on run is looked at.
 ///
@@ -751,11 +930,10 @@ fn ended(desk: &std::path::Path) -> Option<String> {
 /// it only happens while a call is waiting.
 const LOOKED_AT_EVERY_MS: u64 = 20;
 
-/// Turn a typed argument struct back into the JSON the pure helpers read.
+/// Turn a typed argument struct back into the JSON [`answer_from`] reads.
 ///
-/// Those helpers are shared with the command line and tested without any of
-/// this, which is worth a serialisation: the rules about what becomes which
-/// flag live in one place and are checked there.
+/// An answer becomes the JSON file the desk reads, so it is built and tested
+/// as JSON, without any of this.
 fn to_value<T: serde::Serialize>(args: &T) -> serde_json::Value {
     serde_json::to_value(args).unwrap_or(serde_json::Value::Null)
 }
@@ -786,166 +964,9 @@ pub fn which_run(asked: Option<&str>, running: &[&str]) -> Result<String, String
     }
 }
 
-/// The command line one tool call stands for.
-///
-/// Built here rather than in a shell string: the goal and the words to type
-/// come from whoever is talking to this server, and a string handed to a shell
-/// is a string that can carry a second command. These reach the process as
-/// separate arguments and nothing parses them again.
-///
-/// # Errors
-/// Returns what to tell the caller when the arguments do not make a call
-/// worth running: a run with no goal, or a call naming both a device and a
-/// browser.
-pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<String>, String> {
-    let text = |key: &str| {
-        arguments
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-    };
-    let browser = arguments.get("browser").filter(|b| b.is_object());
-    if browser.is_some() && text("device").is_some() {
-        return Err(
-            "name a device or a browser, not both: a run drives one thing at a time".to_owned(),
-        );
-    }
-    if let Some(endpoint) = browser
-        .and_then(|b| b.get("endpoint"))
-        .and_then(serde_json::Value::as_str)
-        && !crate::cli::is_local_endpoint(endpoint)
-    {
-        return Err(format!(
-            "the endpoint must be a ws:// address on this machine (127.0.0.1, localhost or \
-             [::1]), not {endpoint}"
-        ));
-    }
-    let mut args = Vec::new();
-    // A subcommand is only recognised as the first word, so the device goes
-    // after it; a run has no subcommand and takes the device first.
-    let device_flags: Vec<String> =
-        text("device").map_or_else(Vec::new, |device| vec!["--device".to_owned(), device]);
-    if tool == "start_run" {
-        args.extend(device_flags.iter().cloned());
-    }
-    match tool {
-        "observe" | "devices" => {
-            args.push(tool.to_owned());
-            args.extend(device_flags.iter().cloned());
-            if let Some(browser) = browser {
-                browser_flags(browser, &mut args);
-                // Each look is a new connection, so the owner clicks Allow
-                // again; a client gives up long before the command line's
-                // two minutes.
-                if browser.get("mode").and_then(serde_json::Value::as_str) == Some("attach") {
-                    args.push("--allow-wait".to_owned());
-                    args.push(ALLOW_WAIT_FOR_A_LOOK.to_string());
-                }
-            }
-        }
-        "helper" => {
-            args.push("helper".to_owned());
-            args.extend(device_flags.iter().cloned());
-            if arguments
-                .get("install")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
-                args.push("install".to_owned());
-            }
-        }
-        "start_run" => {
-            let goal = text("goal").ok_or_else(|| "a run needs a goal".to_owned())?;
-            if let Some(browser) = browser {
-                browser_flags(browser, &mut args);
-            }
-            for url in strings(arguments.get("urls")) {
-                args.push("--url".to_owned());
-                args.push(url.to_owned());
-            }
-            if let Some(app) = text("app") {
-                args.push("--app".to_owned());
-                args.push(app);
-            }
-            for claim in strings(arguments.get("accept")) {
-                args.push("--accept".to_owned());
-                args.push(claim.to_owned());
-            }
-            if let Some(words) = arguments.get("text").and_then(serde_json::Value::as_object) {
-                for (field, said) in words {
-                    if let Some(said) = said.as_str() {
-                        args.push("--text".to_owned());
-                        args.push(format!("{field}={said}"));
-                    }
-                }
-            }
-            for step in strings(arguments.get("plan")) {
-                args.push("--then".to_owned());
-                args.push(step.to_owned());
-            }
-            if let Some(keys) = text("keys") {
-                args.push("--keys".to_owned());
-                args.push(keys);
-            }
-            if let Some(steps) = arguments.get("steps").and_then(serde_json::Value::as_u64) {
-                args.push("--steps".to_owned());
-                args.push(steps.to_string());
-            }
-            if let Some(floor) = arguments.get("floor").and_then(serde_json::Value::as_f64) {
-                args.push("--floor".to_owned());
-                args.push(floor.to_string());
-            }
-            // Last, after `--`: a one-word goal is still a goal there, and one
-            // that starts with a dash is not read as a flag.
-            args.push("--".to_owned());
-            args.push(goal);
-        }
-        _ => return Err(format!("{tool} is not a tool this server has")),
-    }
-    Ok(args)
-}
-
 /// How long a look at an attached browser waits for the owner to click Allow,
 /// in seconds.
 const ALLOW_WAIT_FOR_A_LOOK: u64 = 40;
-
-/// The strings in a JSON array, skipping anything else.
-fn strings(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
-    value
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-}
-
-/// The command line's flags for a `browser` argument, in the order the
-/// argument's fields are documented.
-fn browser_flags(browser: &serde_json::Value, args: &mut Vec<String>) {
-    let text = |key: &str| browser.get(key).and_then(serde_json::Value::as_str);
-    if let Some(mode) = text("mode") {
-        args.push("--browser".to_owned());
-        args.push(mode.to_owned());
-        // The owner's tabs reach another agent here, not the owner.
-        if mode == "attach" || mode == "extension" {
-            args.push("--sites-only".to_owned());
-        }
-    }
-    for (key, flag) in [
-        ("tab", "--tab"),
-        ("open", "--open"),
-        ("channel", "--channel"),
-        ("endpoint", "--endpoint"),
-        ("chrome", "--chrome"),
-    ] {
-        if let Some(value) = text(key) {
-            args.push(flag.to_owned());
-            args.push(value.to_owned());
-        }
-    }
-    if browser.get("headless").and_then(serde_json::Value::as_bool) == Some(true) {
-        args.push("--headless".to_owned());
-    }
-}
 
 /// What a run is called: the device serial it drives, or for a browser
 /// `browser:extension`, `browser:attach:<channel>` or `browser:fresh`.
@@ -955,24 +976,16 @@ fn browser_flags(browser: &serde_json::Value, args: &mut Vec<String>) {
 /// attached to one Chrome would take turns at its tabs, and the extension's
 /// host serves one run and tells any other it is busy.
 #[must_use]
-pub fn run_key(arguments: &serde_json::Value) -> String {
-    let text = |value: &serde_json::Value, key: &str| {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-    };
-    if let Some(browser) = arguments.get("browser").filter(|b| b.is_object()) {
-        return match text(browser, "mode").as_deref() {
-            Some("attach") => format!(
-                "browser:attach:{}",
-                text(browser, "channel").unwrap_or_else(|| "stable".to_owned())
-            ),
-            Some("extension") => "browser:extension".to_owned(),
-            _ => "browser:fresh".to_owned(),
-        };
+pub fn run_key(request: &RunRequest) -> String {
+    match request.browser.as_ref().map(|browser| &browser.mode) {
+        Some(BrowserMode::Attach { channel, .. }) => format!("browser:attach:{channel}"),
+        Some(BrowserMode::Extension { .. }) => "browser:extension".to_owned(),
+        Some(BrowserMode::Fresh { .. }) => "browser:fresh".to_owned(),
+        None => request
+            .device
+            .clone()
+            .unwrap_or_else(|| UNNAMED_DEVICE.to_owned()),
     }
-    text(arguments, "device").unwrap_or_else(|| UNNAMED_DEVICE.to_owned())
 }
 
 /// What a phone run that named no device is called.
@@ -1023,26 +1036,6 @@ pub fn answer_from(arguments: &serde_json::Value) -> Option<serde_json::Value> {
     (!answer.is_empty()).then_some(serde_json::Value::Object(answer))
 }
 
-/// A run's command line with the desk it reports to.
-///
-/// The goal is the one positional and must stay last, after the `--` that
-/// ends the options: a flag put after it would be read as another goal.
-#[must_use]
-pub fn with_desk(mut line: Vec<String>, desk: &std::path::Path) -> Vec<String> {
-    let goal = line.pop().unwrap_or_default();
-    let options_ended = line.last().map(String::as_str) == Some("--");
-    if options_ended {
-        line.pop();
-    }
-    line.push("--desk".to_owned());
-    line.push(desk.display().to_string());
-    if options_ended {
-        line.push("--".to_owned());
-    }
-    line.push(goal);
-    line
-}
-
 /// The program to run for each tool call: this one.
 ///
 /// The server is a subcommand of the command line, so the command line it
@@ -1065,21 +1058,20 @@ fn run_pilot(args: &[String]) -> std::io::Result<String> {
 
 /// How a run is getting on, as far as its desk can say.
 #[must_use]
-pub fn status_of(desk: &std::path::Path) -> String {
+pub fn status_of(desk: &Attendant, exited: Option<std::process::ExitStatus>) -> String {
     let mut said = String::new();
-    match std::fs::read_to_string(desk.join("steps.jsonl")) {
-        Ok(steps) if !steps.trim().is_empty() => {
+    match desk.steps() {
+        Some(steps) => {
             said.push_str("steps so far:\n");
             said.push_str(&steps);
         }
-        _ => said.push_str("no steps yet\n"),
+        None => said.push_str("no steps yet\n"),
     }
-    // `ask.json` is written when a run stops to ask and removed when it is
-    // answered, so its presence is the question.
-    if let Ok(asking) = std::fs::read_to_string(desk.join("ask.json")) {
+    // A question left by a process that has gone has nobody to answer it.
+    if let (None, DeskState::Asking(asking)) = (exited, desk.standing()) {
         said.push_str("\nit is waiting for an answer:\n");
         said.push_str(&asking);
-    } else if let Some(how) = ended(desk) {
+    } else if let Some(how) = how_it_ended(desk, exited) {
         said.push_str("\nit is over:\n");
         said.push_str(&how);
         said.push('\n');
@@ -1104,18 +1096,37 @@ impl Sessions {
     /// Asked rather than remembered, because a run ends on its own: the child
     /// is reaped here, so a finished run stops holding its device.
     pub fn still_running(&mut self) -> Vec<String> {
-        self.runs.retain(|_, run| !run.finished());
+        self.runs
+            .iter_mut()
+            .filter_map(|(name, run)| (!run.finished()).then(|| name.clone()))
+            .collect()
+    }
+
+    /// Every run this server knows of, going or not.
+    ///
+    /// A run that has ended is kept until the next run on its device starts
+    /// or it is stopped, so it can still be asked how it went. Forgotten the
+    /// moment it exited, its ending reached only a call that happened to be
+    /// waiting on it at that moment.
+    #[must_use]
+    pub fn known(&self) -> Vec<String> {
         self.runs.keys().cloned().collect()
     }
 
-    /// Where a run keeps its desk, if this server started it.
+    /// How a run's process ended, or `None` while it is going or when there
+    /// is no such run.
+    pub fn exited(&mut self, run: &str) -> Option<std::process::ExitStatus> {
+        self.runs.get_mut(run)?.child.try_wait().ok().flatten()
+    }
+
+    /// The desk of a run this server started.
     #[must_use]
-    pub fn desk_of(&self, run: &str) -> Option<&std::path::Path> {
-        self.runs.get(run).map(|run| run.desk.as_path())
+    pub fn desk_of(&self, run: &str) -> Option<&Attendant> {
+        self.runs.get(run).map(|run| &run.desk)
     }
 
     /// Remember a run this server started.
-    pub fn remember(&mut self, name: String, desk: std::path::PathBuf, child: std::process::Child) {
+    pub fn remember(&mut self, name: String, desk: Attendant, child: std::process::Child) {
         self.runs.insert(name, Run { desk, child });
     }
 
@@ -1167,7 +1178,7 @@ impl Drop for Sessions {
 /// One run, and where it keeps its desk.
 #[derive(Debug)]
 struct Run {
-    desk: std::path::PathBuf,
+    desk: Attendant,
     child: std::process::Child,
 }
 
@@ -1178,9 +1189,13 @@ impl Run {
     /// fresh profile it was using, and the browser if it is still running, are
     /// removed here. Nothing of the kind exists for a phone run, and nothing
     /// is found.
+    ///
+    /// Nor can it take its question off the desk, so that is done here too:
+    /// it is no longer anyone's to answer.
     fn end(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.desk.withdraw();
         #[cfg(feature = "browser")]
         let _ = crate::browser::launch::reap_run(&std::env::temp_dir(), self.child.id());
     }

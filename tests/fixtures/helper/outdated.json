@@ -1,0 +1,4 @@
+[
+  {"adb": "shell dumpsys package dev.jevpilot.helper", "out": "    versionCode=0 minSdk=24 targetSdk=36\n"},
+  {"adb": "shell settings get secure enabled_accessibility_services", "out": "dev.jevpilot.helper/dev.jevpilot.helper.PilotAccessibilityService\n"}
+]

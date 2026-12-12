@@ -63,7 +63,6 @@ fn a_single_floor_still_applies_to_everything() {
 /// was typed. The same 0.7 dismisses and does not accept.
 #[test]
 fn accepting_a_dialog_needs_more_certainty_than_dismissing_it() {
-    use jev_pilot::platform::HierarchyError;
     use jev_pilot::snapshot::{Bounds, Dialog, DialogKind, Element, Snapshot};
 
     struct Web;
@@ -79,9 +78,6 @@ fn accepting_a_dialog_needs_more_certainty_than_dismissing_it() {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
 

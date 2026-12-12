@@ -2,13 +2,13 @@
 //!
 //! [`BrowserDevice`] implements [`Device`] over any [`BrowserEngine`], so the
 //! pilot drives a browser exactly as it drives a phone: observe returns a
-//! snapshot, perform carries out a command, and outcome says what the last one
-//! did. The engine reads the page; the Browser platform decides what of it is
+//! snapshot, and perform carries out a command and says what came of it. The engine reads the page; the Browser platform decides what of it is
 //! offered.
 
 use crate::act::{DialogReply, SystemAct};
 use crate::browser::engine::{BrowserCommand, BrowserEngine, DialogAnswer};
-use crate::device::{Command, Device};
+use crate::device::{Command, Device, Performed};
+use crate::platform::Platform;
 use crate::platform::browser::Browser;
 use crate::snapshot::Snapshot;
 
@@ -108,11 +108,6 @@ impl<E: BrowserEngine> BrowserDevice<E> {
     pub fn engine_mut(&mut self) -> &mut E {
         &mut self.engine
     }
-
-    /// The platform that reads the engine's pages.
-    pub fn platform(&self) -> &Browser {
-        &self.platform
-    }
 }
 
 impl<E: BrowserEngine> Device for BrowserDevice<E>
@@ -120,6 +115,10 @@ where
     E::Error: 'static,
 {
     type Error = BrowserDeviceError<E::Error>;
+
+    fn platform(&self) -> &dyn Platform {
+        &self.platform
+    }
 
     fn observe(&mut self) -> Result<Snapshot, Self::Error> {
         let read = self.engine.read().map_err(BrowserDeviceError::Engine)?;
@@ -130,19 +129,21 @@ where
         Ok(self.platform.snapshot_from(&read).quiet_for(quiet))
     }
 
-    fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
         let browser = browser_command(command)
             .ok_or_else(|| BrowserDeviceError::Unsupported(command.clone()))?;
         self.engine
             .perform(&browser)
-            .map_err(BrowserDeviceError::Engine)
-    }
-
-    fn outcome(&mut self) -> Option<Box<str>> {
-        self.engine.outcome().map(Into::into)
-    }
-
-    fn refused(&mut self) -> bool {
-        self.engine.refused()
+            .map_err(BrowserDeviceError::Engine)?;
+        // The engine's two answers hold only until its next command, so they
+        // are read here, together, straight after it. A refusal wins over
+        // whatever the page did while settling: the tap was never made, and
+        // the pilot will try it again.
+        let said = self.engine.outcome().map(Box::<str>::from);
+        Ok(if self.engine.refused() {
+            Performed::Refused(said.unwrap_or_else(|| "the command was not made".into()))
+        } else {
+            said.map_or(Performed::Done, Performed::Said)
+        })
     }
 }

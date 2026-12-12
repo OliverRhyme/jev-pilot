@@ -1,6 +1,37 @@
 //! Speaking MCP. Pure: nothing here touches a device.
 #![cfg(feature = "mcp")]
+use jev_pilot::desk::{Attendant, Closing, Desk};
 use jev_pilot::mcp::Sessions;
+
+/// The command line a look (`observe`, `devices`, `helper`) runs, or what
+/// it is refused with.
+fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<String>, String> {
+    use jev_pilot::mcp::{DevicesArgs, HelperArgs, ObserveArgs};
+    let arguments = arguments.clone();
+    let call = match tool {
+        "observe" => serde_json::from_value::<ObserveArgs>(arguments)
+            .expect("arguments the schema accepts")
+            .invocation(),
+        "devices" => serde_json::from_value::<DevicesArgs>(arguments)
+            .expect("arguments the schema accepts")
+            .invocation(),
+        "helper" => serde_json::from_value::<HelperArgs>(arguments)
+            .expect("arguments the schema accepts")
+            .invocation(),
+        other => panic!("{other} is not a look"),
+    };
+    call.map(|call| call.to_args().expect("a look has a command line"))
+        .map_err(|error| error.to_string())
+}
+
+/// What a `start_run` call asks for, as the request the run is started with.
+fn start(
+    arguments: serde_json::Value,
+) -> Result<jev_pilot::cli::RunRequest, jev_pilot::cli::CliError> {
+    serde_json::from_value::<jev_pilot::mcp::StartArgs>(arguments)
+        .expect("arguments the schema accepts")
+        .request()
+}
 
 /// Every tool runs the command line rather than driving the loop in this
 /// process, so a server cannot drift from the thing it is a face for. What is
@@ -8,11 +39,11 @@ use jev_pilot::mcp::Sessions;
 #[test]
 fn observing_runs_the_command_line_that_observes() {
     assert_eq!(
-        jev_pilot::mcp::invocation("observe", &serde_json::json!({})),
+        invocation("observe", &serde_json::json!({})),
         Ok(vec!["observe".to_owned()]),
     );
     assert_eq!(
-        jev_pilot::mcp::invocation("observe", &serde_json::json!({"device": "abc123"})),
+        invocation("observe", &serde_json::json!({"device": "abc123"})),
         Ok(vec![
             "observe".to_owned(),
             "--device".to_owned(),
@@ -25,7 +56,7 @@ fn observing_runs_the_command_line_that_observes() {
 /// builds for a device must still read as that subcommand.
 #[test]
 fn observing_a_named_device_parses_as_the_observe_command() {
-    let line = jev_pilot::mcp::invocation("observe", &serde_json::json!({"device": "abc123"}))
+    let line = invocation("observe", &serde_json::json!({"device": "abc123"}))
         .expect("observe builds a line");
     let parsed = jev_pilot::cli::parse(line);
     assert!(
@@ -38,16 +69,18 @@ fn observing_a_named_device_parses_as_the_observe_command() {
 /// is still the only goal and the run does not exit at once.
 #[test]
 fn a_run_line_with_its_desk_parses_as_one_goal() {
-    let line = jev_pilot::mcp::invocation(
-        "start_run",
-        &serde_json::json!({"device": "abc123", "goal": "Show the next slide", "steps": 3}),
-    )
-    .expect("start_run builds a line");
-    let line = jev_pilot::mcp::with_desk(line, std::path::Path::new("/tmp/desk"));
-    match jev_pilot::cli::parse(line) {
-        Ok(jev_pilot::cli::Invocation::Run {
-            goal, desk, device, ..
-        }) => {
+    let mut request = start(serde_json::json!({
+        "device": "abc123", "goal": "Show the next slide", "steps": 3
+    }))
+    .expect("startable");
+    request.desk = Some("/tmp/desk".into());
+    match jev_pilot::cli::parse(request.to_args()) {
+        Ok(jev_pilot::cli::Invocation::Run(jev_pilot::cli::RunRequest {
+            goal,
+            desk,
+            device,
+            ..
+        })) => {
             assert_eq!(&*goal, "Show the next slide");
             assert_eq!(desk.as_deref(), Some(std::path::Path::new("/tmp/desk")));
             assert_eq!(device.as_deref(), Some("abc123"));
@@ -61,48 +94,41 @@ fn a_run_line_with_its_desk_parses_as_one_goal() {
 #[test]
 fn the_helper_is_only_installed_when_asked() {
     assert_eq!(
-        jev_pilot::mcp::invocation("helper", &serde_json::json!({})),
+        invocation("helper", &serde_json::json!({})),
         Ok(vec!["helper".to_owned()]),
     );
     assert_eq!(
-        jev_pilot::mcp::invocation("helper", &serde_json::json!({"install": true})),
+        invocation("helper", &serde_json::json!({"install": true})),
         Ok(vec!["helper".to_owned(), "install".to_owned()]),
     );
 }
 
 /// A goal, the app it is about, what must hold at the end, and the words to
-/// type — each becoming the flag the command line already has for it.
+/// type — each becoming the field of the request the command line has for it.
 #[test]
 fn a_run_is_started_with_the_flags_the_command_line_already_has() {
-    let args = jev_pilot::mcp::invocation(
-        "start_run",
-        &serde_json::json!({
-            "goal": "send fifty pesos",
-            "app": "com.example.wallet",
-            "accept": ["A receipt is on screen"],
-            "text": { "amount": "50" },
-            "steps": 40,
-            "floor": 0.35,
-        }),
-    )
+    let request = start(serde_json::json!({
+        "goal": "send fifty pesos",
+        "app": "com.example.wallet",
+        "accept": ["A receipt is on screen"],
+        "text": { "amount": "50" },
+        "steps": 40,
+        "floor": 0.35,
+    }))
     .expect("a run is startable");
 
-    let joined = args.join(" ");
-    assert!(joined.contains("--app com.example.wallet"), "{joined}");
-    assert!(
-        joined.contains("--accept A receipt is on screen"),
-        "{joined}"
-    );
-    assert!(joined.contains("--text amount=50"), "{joined}");
-    assert!(joined.contains("--steps 40"), "{joined}");
-    assert!(joined.contains("--floor 0.35"), "{joined}");
-    assert_eq!(args.last().map(String::as_str), Some("send fifty pesos"));
+    assert_eq!(&*request.goal, "send fifty pesos");
+    assert_eq!(request.app.as_deref(), Some("com.example.wallet"));
+    assert_eq!(request.accept, ["A receipt is on screen"]);
+    assert_eq!(request.texts, [("amount".into(), "50".into())]);
+    assert_eq!(request.steps, 40);
+    assert!((request.floor.get() - 0.35).abs() < f64::EPSILON);
 }
 
-/// A run with no goal is not a run.
+/// A run with no goal is not a run: the arguments are not even read.
 #[test]
 fn a_run_without_a_goal_is_refused() {
-    assert!(jev_pilot::mcp::invocation("start_run", &serde_json::json!({})).is_err());
+    assert!(serde_json::from_value::<jev_pilot::mcp::StartArgs>(serde_json::json!({})).is_err());
 }
 
 /// An answer becomes the file the desk already reads, because that is the seam
@@ -184,7 +210,7 @@ fn ending_the_conversation_ends_the_runs_it_started() {
     let id = child.id();
     {
         let mut sessions = Sessions::default();
-        sessions.remember("abc123".to_owned(), std::env::temp_dir(), child);
+        sessions.remember("abc123".to_owned(), scratch_desk("conversation"), child);
         assert_eq!(sessions.still_running(), ["abc123"]);
     }
 
@@ -206,8 +232,51 @@ fn finished_with(device: &str) -> Sessions {
     // Waited for here, so the test is about a run that has definitely ended
     // rather than about how quickly `true` gets round to it.
     child.wait().expect("it exits");
-    sessions.remember(device.to_owned(), std::env::temp_dir(), child);
+    sessions.remember(device.to_owned(), scratch_desk(device), child);
     sessions
+}
+
+/// A desk of a test's own, made fresh: ending a run clears its desk, and the
+/// system's temporary directory is shared with everything else on the machine.
+fn scratch_desk(name: &str) -> Attendant {
+    Attendant::fresh(std::env::temp_dir().join(format!("jev-pilot-test-desk-{name}")))
+        .expect("a desk")
+}
+
+/// The run's own end of a desk, as the run would hold it.
+fn the_run_at(desk: &Attendant) -> Desk {
+    let (_sender, typed) = std::sync::mpsc::channel();
+    Desk::at(
+        desk.dir().to_path_buf(),
+        typed,
+        Vec::new(),
+        std::time::Duration::from_secs(30),
+    )
+    .expect("a desk")
+}
+
+/// Stopping a run takes its question and any answer to it off the desk, so
+/// nothing reading the desk afterwards mistakes them for a live impasse.
+#[test]
+fn stopping_a_run_clears_its_desk() {
+    let desk = scratch_desk("stopped");
+    std::fs::write(desk.dir().join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    desk.answer(&json!({"operation": "tap"}), || ())
+        .expect("answered");
+    let child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("a child that keeps going");
+    let mut sessions = Sessions::default();
+    sessions.remember("abc123".to_owned(), desk.clone(), child);
+
+    assert!(sessions.forget("abc123"));
+
+    assert!(
+        !desk.dir().join("ask.json").exists(),
+        "the stopped run's question"
+    );
+    assert!(!desk.dir().join("answer.json").exists(), "the answer to it");
 }
 
 /// A run that stops to ask should hand the question back as the answer to the
@@ -219,20 +288,18 @@ fn finished_with(device: &str) -> Sessions {
 async fn a_call_waits_until_the_run_wants_something() {
     use jev_pilot::mcp::{Waited, until_it_wants_something};
 
-    let desk = std::env::temp_dir().join("jev-pilot-test-waiting");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
+    let desk = scratch_desk("waiting");
 
     // Nothing yet, so it comes back having waited rather than hanging for ever.
     assert!(matches!(
-        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None).await,
+        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None, || None).await,
         Waited::StillGoing,
     ));
 
     // The run asks, and the question is the answer to the call.
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    std::fs::write(desk.dir().join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
     let Waited::Asking(question) =
-        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None).await
+        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None, || None).await
     else {
         panic!("it should come back with the question");
     };
@@ -243,19 +310,18 @@ async fn a_call_waits_until_the_run_wants_something() {
 /// gives up.
 #[tokio::test]
 async fn a_call_stops_waiting_once_the_run_is_over() {
+    use jev_pilot::act::Outcome;
     use jev_pilot::mcp::{Waited, until_it_wants_something};
+    use jev_pilot::pilot::Ending;
 
-    let desk = std::env::temp_dir().join("jev-pilot-test-over");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    std::fs::write(
-        desk.join("run.log"),
-        "step 1  4 rows\n\nending : Finished(Achieved)\n",
-    )
-    .expect("a log");
+    let desk = scratch_desk("over");
+    the_run_at(&desk).close(&Closing::Ended {
+        ending: &Ending::Finished(Outcome::Achieved),
+        actions: 3,
+    });
 
     let Waited::Ended(how) =
-        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None).await
+        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None, || None).await
     else {
         panic!("it should come back saying it is over");
     };
@@ -267,17 +333,16 @@ async fn a_call_stops_waiting_once_the_run_is_over() {
 /// is still going.
 #[test]
 fn a_status_says_how_a_finished_run_went() {
-    let desk = std::env::temp_dir().join("jev-pilot-test-status-over");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    std::fs::write(desk.join("steps.jsonl"), "{\"step\":1}\n").expect("a step");
-    std::fs::write(
-        desk.join("run.log"),
-        "step 1  4 rows\n\nending : OutOfSteps { limit: 1 }\n",
-    )
-    .expect("a log");
+    use jev_pilot::pilot::Ending;
 
-    let said = jev_pilot::mcp::status_of(&desk);
+    let desk = scratch_desk("status-over");
+    the_run_at(&desk).close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 1 },
+        actions: 1,
+    });
+    std::fs::write(desk.dir().join("steps.jsonl"), "{\"step\":1}\n").expect("a step");
+
+    let said = jev_pilot::mcp::status_of(&desk, None);
     assert!(said.contains("OutOfSteps"), "got {said}");
     assert!(
         said.contains("{\"step\":1}"),
@@ -293,23 +358,42 @@ fn a_status_says_how_a_finished_run_went() {
 async fn answering_does_not_come_back_with_the_question_it_answered() {
     use jev_pilot::mcp::{Waited, until_it_wants_something};
 
-    let desk = std::env::temp_dir().join("jev-pilot-test-answered");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    let asked = r#"{"kind":"which_action","step":3}"#;
-    std::fs::write(desk.join("ask.json"), asked).expect("asked");
+    let desk = scratch_desk("answered");
+    std::fs::write(
+        desk.dir().join("ask.json"),
+        r#"{"kind":"which_action","step":3}"#,
+    )
+    .expect("asked");
+    let answered = desk
+        .answer(&json!({"operation": "tap", "target": 1}), || ())
+        .expect("answered");
 
     // The run has not picked the answer up yet, so the stale question is still
     // there. Waiting on it should not report it.
     assert!(matches!(
-        until_it_wants_something(&desk, std::time::Duration::from_millis(120), Some(asked)).await,
+        until_it_wants_something(
+            &desk,
+            std::time::Duration::from_millis(120),
+            Some(&answered),
+            || None
+        )
+        .await,
         Waited::StillGoing,
     ));
 
     // A different question is a real one.
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action","step":4}"#).expect("asked");
-    let Waited::Asking(question) =
-        until_it_wants_something(&desk, std::time::Duration::from_secs(2), Some(asked)).await
+    std::fs::write(
+        desk.dir().join("ask.json"),
+        r#"{"kind":"which_action","step":4}"#,
+    )
+    .expect("asked");
+    let Waited::Asking(question) = until_it_wants_something(
+        &desk,
+        std::time::Duration::from_secs(2),
+        Some(&answered),
+        || None,
+    )
+    .await
     else {
         panic!("the next question should come back");
     };
@@ -331,11 +415,7 @@ fn answering_wakes_the_run_rather_than_leaving_it_to_look() {
     let said = child.stdout.take().expect("its output");
 
     let mut sessions = jev_pilot::mcp::Sessions::default();
-    sessions.remember(
-        "a-device".to_owned(),
-        std::env::temp_dir().join("jev-pilot-test-nudge"),
-        child,
-    );
+    sessions.remember("a-device".to_owned(), scratch_desk("nudge"), child);
 
     assert!(
         sessions.nudge("a-device"),
@@ -350,102 +430,100 @@ fn answering_wakes_the_run_rather_than_leaving_it_to_look() {
     assert!(!sessions.nudge("no-such-device"));
 }
 
-/// A plan and keypad keys reach the command line as its own flags, in order.
+/// A plan and keypad keys reach the request as its own fields, in order.
 #[test]
 fn a_run_can_be_given_its_steps_and_keys() {
-    let args = jev_pilot::mcp::invocation(
-        "start_run",
-        &serde_json::json!({
-            "goal": "send fifty pesos",
-            "plan": ["Log in", "Open Transfer"],
-            "keys": "246810",
-        }),
-    )
+    let request = start(serde_json::json!({
+        "goal": "send fifty pesos",
+        "plan": ["Log in", "Open Transfer"],
+        "keys": "246810",
+    }))
     .expect("a run is startable");
 
-    let joined = args.join(" ");
-    assert!(
-        joined.contains("--then Log in --then Open Transfer"),
-        "{joined}"
-    );
-    assert!(joined.contains("--keys 246810"), "{joined}");
-    assert_eq!(args.last().map(String::as_str), Some("send fifty pesos"));
+    assert_eq!(request.plan, ["Log in", "Open Transfer"]);
+    assert_eq!(request.keys.as_deref(), Some("246810"));
 }
 
 /// The goal goes after `--`, so a one-word goal is still a goal and a goal
 /// that starts with a dash is not read as a flag.
 #[test]
 fn a_run_s_goal_is_passed_after_the_end_of_options() {
-    let args = jev_pilot::mcp::invocation("start_run", &serde_json::json!({ "goal": "logout" }))
-        .expect("a run is startable");
+    let args = start(serde_json::json!({ "goal": "logout" }))
+        .expect("a run is startable")
+        .to_args();
 
     assert_eq!(&args[args.len() - 2..], ["--", "logout"]);
 }
 
 // --- the browser ---
 
-use jev_pilot::mcp::{busy_with, invocation, run_key};
+use jev_pilot::mcp::{busy_with, run_key};
 use serde_json::json;
 
 fn line(tool: &str, arguments: &serde_json::Value) -> Vec<String> {
     invocation(tool, arguments).expect("a call worth running")
 }
 
-/// Every field of the `browser` argument becomes the flag the command line
-/// has for it.
+/// Every field of the `browser` argument becomes the part of the target the
+/// command line has for it.
 #[test]
 fn every_browser_field_becomes_its_flag() {
-    let args = line(
-        "start_run",
-        &json!({
-            "goal": "Sign up for an account",
-            "browser": {
-                "mode": "attach",
-                "tab": "github.com",
-                "channel": "beta",
-                "endpoint": "ws://127.0.0.1:9222/devtools/browser/x",
-            },
-            "urls": ["https://github.com/signup", "https://github.com/login"],
-        }),
-    );
-    let joined = args.join(" ");
-    for wanted in [
-        "--browser attach",
-        "--tab github.com",
-        "--channel beta",
-        "--endpoint ws://127.0.0.1:9222/devtools/browser/x",
-        "--url https://github.com/signup",
-        "--url https://github.com/login",
-    ] {
-        assert!(joined.contains(wanted), "{wanted:?} in {joined}");
-    }
-    assert!(
-        !joined.contains("--allow-wait"),
-        "a run waits as long as the command line does: {joined}"
-    );
-    assert_eq!(&args[args.len() - 2..], ["--", "Sign up for an account"]);
+    use jev_pilot::cli::{BrowserMode, BrowserTarget};
 
-    let fresh = line(
-        "start_run",
-        &json!({
-            "goal": "Sign up for an account",
-            "browser": {
-                "mode": "fresh",
-                "open": "https://example.test/signup",
-                "chrome": "/opt/cft/chrome",
-                "headless": true,
+    let attach = start(json!({
+        "goal": "Sign up for an account",
+        "browser": {
+            "mode": "attach",
+            "tab": "github.com",
+            "channel": "beta",
+            "endpoint": "ws://127.0.0.1:9222/devtools/browser/x",
+        },
+        "urls": ["https://github.com/signup", "https://github.com/login"],
+    }))
+    .expect("startable");
+    assert_eq!(
+        attach.browser,
+        Some(BrowserTarget {
+            mode: BrowserMode::Attach {
+                channel: "beta".into(),
+                endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
+                allow_wait: jev_pilot::cli::DEFAULT_ALLOW_WAIT,
+                sites_only: true,
             },
+            tab: Some("github.com".into()),
+            open: None,
+            urls: vec![
+                "https://github.com/signup".into(),
+                "https://github.com/login".into()
+            ],
+            skip: Vec::new(),
         }),
-    )
-    .join(" ");
-    for wanted in [
-        "--browser fresh",
-        "--open https://example.test/signup",
-        "--chrome /opt/cft/chrome",
-        "--headless",
-    ] {
-        assert!(fresh.contains(wanted), "{wanted:?} in {fresh}");
-    }
+        "a run waits for Allow as long as the command line does"
+    );
+
+    let fresh = start(json!({
+        "goal": "Sign up for an account",
+        "browser": {
+            "mode": "fresh",
+            "open": "https://example.test/signup",
+            "chrome": "/opt/cft/chrome",
+            "headless": true,
+        },
+    }))
+    .expect("startable");
+    assert_eq!(
+        fresh.browser,
+        Some(BrowserTarget {
+            mode: BrowserMode::Fresh {
+                chrome: Some("/opt/cft/chrome".into()),
+                headless: true,
+            },
+            tab: None,
+            open: Some("https://example.test/signup".into()),
+            urls: vec!["https://example.test/signup".into()],
+            skip: Vec::new(),
+        })
+    );
 }
 
 /// A look at an attached browser is a tool call the owner must click Allow
@@ -492,17 +570,17 @@ fn looking_at_an_attached_browser_waits_forty_seconds_for_allow() {
 
 #[test]
 fn a_call_naming_both_a_device_and_a_browser_is_refused() {
-    for tool in ["observe", "devices", "start_run"] {
-        let refused = invocation(
-            tool,
-            &json!({"goal": "Open the page", "device": "abc123", "browser": {"mode": "fresh"}}),
-        )
-        .expect_err("refused");
-        assert!(
-            refused.contains("device") && refused.contains("browser"),
-            "{refused}"
-        );
-    }
+    let both = json!({"goal": "Open the page", "device": "abc123", "browser": {"mode": "fresh"}});
+    let refused = invocation("observe", &both).expect_err("refused");
+    assert!(
+        refused.contains("device") && refused.contains("browser"),
+        "{refused}"
+    );
+    let refused = start(both).expect_err("refused").to_string();
+    assert!(
+        refused.contains("device") && refused.contains("browser"),
+        "{refused}"
+    );
 }
 
 /// The new operations reach the desk with their index, numbered on their own
@@ -521,19 +599,28 @@ fn browser_answers_reach_the_desk_with_their_index() {
 /// one attached Chrome per channel, and one fresh browser.
 #[test]
 fn a_browser_run_is_named_by_its_browser() {
-    assert_eq!(run_key(&json!({"device": "abc123"})), "abc123");
-    assert_eq!(run_key(&json!({})), "the attached device");
+    let key = |arguments: serde_json::Value| {
+        let mut arguments = arguments;
+        arguments["goal"] = json!("open the page");
+        run_key(&start(arguments).expect("startable"))
+    };
+    assert_eq!(key(json!({"device": "abc123"})), "abc123");
+    assert_eq!(key(json!({})), "the attached device");
     assert_eq!(
-        run_key(&json!({"browser": {"mode": "attach"}})),
+        key(json!({"browser": {"mode": "attach"}})),
         "browser:attach:stable"
     );
     assert_eq!(
-        run_key(&json!({"browser": {"mode": "attach", "channel": "canary"}})),
+        key(json!({"browser": {"mode": "attach", "channel": "canary"}})),
         "browser:attach:canary"
     );
     assert_eq!(
-        run_key(&json!({"browser": {"mode": "fresh", "headless": true}})),
+        key(json!({"browser": {"mode": "fresh", "headless": true}})),
         "browser:fresh"
+    );
+    assert_eq!(
+        key(json!({"browser": {"mode": "extension"}})),
+        "browser:extension"
     );
 }
 
@@ -619,6 +706,9 @@ fn a_browser_endpoint_must_be_local() {
     )
     .expect_err("refused");
     assert!(refused.contains("endpoint"), "{refused}");
+    // Says what would be accepted, not only what was not.
+    assert!(refused.contains("127.0.0.1"), "{refused}");
+    assert!(refused.contains("localhost"), "{refused}");
     assert!(
         invocation(
             "observe",
@@ -645,11 +735,20 @@ fn an_attached_browser_lists_its_tabs_by_site_over_mcp() {
             "{tool}: {args:?}"
         );
     }
-    let run = line(
-        "start_run",
-        &json!({"goal": "Star the repository", "browser": {"mode": "attach", "tab": "github"}}),
+    let run = start(
+        json!({"goal": "Star the repository", "browser": {"mode": "attach", "tab": "github"}}),
+    )
+    .expect("startable");
+    assert!(
+        matches!(
+            run.browser.map(|b| b.mode),
+            Some(jev_pilot::cli::BrowserMode::Attach {
+                sites_only: true,
+                ..
+            })
+        ),
+        "a run's tabs are named by site"
     );
-    assert!(run.contains(&"--sites-only".to_owned()), "{run:?}");
 }
 
 /// The README and the server's guidance say the same thing about tab
@@ -690,13 +789,12 @@ fn the_extension_is_driven_by_site_with_no_wait() {
         line("devices", &json!({"browser": {"mode": "extension"}})),
         ["devices", "--browser", "extension", "--sites-only"]
     );
-    let run = line(
-        "start_run",
-        &json!({
-            "goal": "Star the repository",
-            "browser": {"mode": "extension", "open": "https://github.com/OliverRhyme/jev-pilot"},
-        }),
-    );
+    let run = start(json!({
+        "goal": "Star the repository",
+        "browser": {"mode": "extension", "open": "https://github.com/OliverRhyme/jev-pilot"},
+    }))
+    .expect("startable")
+    .to_args();
     assert_eq!(
         &run[..6],
         [
@@ -715,10 +813,6 @@ fn the_extension_is_driven_by_site_with_no_wait() {
 /// in.
 #[test]
 fn an_extension_run_is_named_browser_extension() {
-    assert_eq!(
-        run_key(&json!({"browser": {"mode": "extension"}})),
-        "browser:extension"
-    );
     assert_eq!(
         busy_with("browser:extension", &["browser:extension"]),
         Some("browser:extension".to_owned())
@@ -780,21 +874,18 @@ fn the_guidance_leads_with_the_extension() {
 /// so none can come back in what it returns.
 #[test]
 fn secret_references_are_passed_on_as_references() {
-    let args = jev_pilot::mcp::invocation(
-        "start_run",
-        &serde_json::json!({
-            "goal": "log in to the bank",
-            "text": { "password": "secret:dbp/ana/bank-password" },
-            "keys": "secret:dbp/ana/pin",
-        }),
-    )
+    let request = start(serde_json::json!({
+        "goal": "log in to the bank",
+        "text": { "password": "secret:dbp/ana/bank-password" },
+        "keys": "secret:dbp/ana/pin",
+    }))
     .expect("a run is startable");
-    let joined = args.join(" ");
-    assert!(
-        joined.contains("--text password=secret:dbp/ana/bank-password"),
-        "{joined}"
+
+    assert_eq!(
+        request.texts,
+        [("password".into(), "secret:dbp/ana/bank-password".into())]
     );
-    assert!(joined.contains("--keys secret:dbp/ana/pin"), "{joined}");
+    assert_eq!(request.keys.as_deref(), Some("secret:dbp/ana/pin"));
 }
 
 /// The guidance tells an agent how to have a secret typed, and that it will
@@ -805,4 +896,164 @@ fn the_guidance_explains_secret_references() {
     assert!(guidance.contains("secret:<name>"), "{guidance}");
     assert!(guidance.contains("never"), "{guidance}");
     assert!(guidance.contains("jev-pilot secret set"), "{guidance}");
+}
+
+/// A run that dies without an ending, because the command line refused it or
+/// the device or browser could not be reached, is over. Waiting on it as if it
+/// were working left the caller waiting 45 seconds to hear "still working"
+/// about a process that was gone. The reason is in what it said, so the
+/// caller is shown that.
+#[tokio::test]
+async fn a_run_that_dies_without_an_ending_is_reported_over() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("died");
+    std::fs::write(
+        desk.dir().join("run.log"),
+        "jev-pilot: no device is attached\n",
+    )
+    .expect("a log");
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let started = std::time::Instant::now();
+    let Waited::Ended(how) =
+        until_it_wants_something(&desk, std::time::Duration::from_secs(5), None, || {
+            Some(status)
+        })
+        .await
+    else {
+        panic!("a dead run is over");
+    };
+
+    assert!(how.contains("no device is attached"), "{how}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "it waited"
+    );
+}
+
+/// A question left by a run that has died is not a question: nobody is there
+/// to read the answer.
+#[tokio::test]
+async fn a_dead_run_s_question_is_not_handed_out() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("died-asking");
+    std::fs::write(desk.dir().join("run.log"), "jev-pilot: killed\n").expect("a log");
+    std::fs::write(desk.dir().join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let waited = until_it_wants_something(&desk, std::time::Duration::from_secs(1), None, || {
+        Some(status)
+    })
+    .await;
+
+    assert!(matches!(waited, Waited::Ended(_)), "{waited:?}");
+}
+
+/// A run that has ended no longer holds its device, but it can still be asked
+/// how it went until the next run there starts. Forgotten the moment it
+/// exited, a run_status afterwards said no run was in flight, and the ending
+/// reached only a call that happened to be waiting at that moment.
+#[test]
+fn a_finished_run_can_still_say_how_it_went() {
+    let mut sessions = finished_with("abc123");
+
+    assert_eq!(sessions.still_running(), Vec::<String>::new());
+    assert_eq!(sessions.known(), ["abc123"]);
+    assert!(sessions.desk_of("abc123").is_some());
+    assert!(sessions.exited("abc123").is_some());
+}
+
+/// A status of a run that died with no ending says it is over, and why.
+#[test]
+fn a_status_says_a_dead_run_is_over() {
+    let desk = scratch_desk("died-status");
+    std::fs::write(desk.dir().join("run.log"), "jev-pilot: the judge failed\n").expect("a log");
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let said = jev_pilot::mcp::status_of(&desk, Some(status));
+
+    assert!(said.contains("it is over"), "{said}");
+    assert!(said.contains("the judge failed"), "{said}");
+}
+
+/// A run the command line would refuse is refused before it starts, in the
+/// command line's own words. Started anyway, it exited at once with no
+/// ending, and the caller heard nothing useful.
+#[test]
+fn a_run_the_command_line_would_refuse_is_refused_before_it_starts() {
+    let said = start(json!({"goal": "open settings", "steps": 0}))
+        .expect_err("no steps is no run")
+        .to_string();
+    assert!(said.contains("--steps"), "{said}");
+
+    let said = start(json!({"goal": "open settings", "floor": 1.5}))
+        .expect_err("a floor above one")
+        .to_string();
+    assert!(said.contains("--floor"), "{said}");
+
+    let said = start(json!({"goal": "open settings", "keys": "secret:"}))
+        .expect_err("a reference to no name")
+        .to_string();
+    assert!(said.contains("--keys"), "{said}");
+
+    let said = start(json!({
+        "goal": "open the page",
+        "browser": {"mode": "fresh", "channel": "beta"},
+    }))
+    .expect_err("a channel is attach's")
+    .to_string();
+    assert!(said.contains("--channel"), "{said}");
+
+    let said = start(json!({
+        "goal": "open the page",
+        "browser": {"mode": "extension", "tab": "7", "open": "https://example.test"},
+    }))
+    .expect_err("a tab is chosen or opened")
+    .to_string();
+    assert!(said.contains("--tab") && said.contains("--open"), "{said}");
+}
+
+/// Words for a field go over as `field=words`, split at the first `=`, so a
+/// field name holding one would be typed into the wrong field with the wrong
+/// words. It is refused instead.
+#[test]
+fn a_field_name_holding_an_equals_sign_is_refused_not_split() {
+    let said = start(json!({"goal": "sign in", "text": {"a=b": "c"}}))
+        .expect_err("refused")
+        .to_string();
+
+    assert!(said.contains("a=b"), "{said}");
+}
+
+/// A run that failed and said why on its desk is reported with that reason,
+/// not with whatever its log happens to end on.
+#[tokio::test]
+async fn a_failed_run_is_reported_with_the_reason_it_left() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("failed");
+    std::fs::write(desk.dir().join("run.log"), "step 4  9 rows\n").expect("a log");
+    the_run_at(&desk).close(&Closing::Failed(&"device: the phone went away"));
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let Waited::Ended(how) =
+        until_it_wants_something(&desk, std::time::Duration::from_secs(1), None, || {
+            Some(status)
+        })
+        .await
+    else {
+        panic!("a failed run is over");
+    };
+
+    assert!(how.contains("the phone went away"), "{how}");
 }

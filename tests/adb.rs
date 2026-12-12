@@ -395,6 +395,20 @@ fn the_home_screen_package_is_read_from_the_component_it_resolves_to() {
     assert_eq!(Adb::parse_home_screen("No activity found\n"), None);
 }
 
+/// What a phone is told it can do comes from the phone itself, so a run on
+/// one is never offered another platform's gestures.
+#[test]
+fn an_adb_device_is_android() {
+    use jev_pilot::act::Operation;
+    use jev_pilot::device::Device as _;
+    use jev_pilot::device::adb::AdbDevice;
+
+    let phone = AdbDevice::new("serial");
+
+    assert_eq!(phone.platform().name(), "Android");
+    assert!(phone.platform().operations().contains(&Operation::Back));
+}
+
 /// A phone has no page to press, fill, navigate or answer a dialog on. The
 /// adapter says so rather than doing nothing, which a running loop would read
 /// as an action that worked. Refused before `adb` is run at all.

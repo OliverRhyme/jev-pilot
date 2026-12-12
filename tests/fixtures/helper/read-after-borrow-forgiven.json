@@ -1,0 +1,14 @@
+[
+  {"include": "attach"},
+  {"ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "body_file": "helper/withheld.xml"},
+  {"hold": "shell am instrument -w dev.jevpilot.reader/dev.jevpilot.reader.PilotInstrumentation",
+   "fail": "the privileged reader is not installed"},
+  {"adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"},
+  {"note": "still rebinding after that dump: waited out, once",
+   "ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "unreachable": "Connection refused"},
+  {"pause": 1500},
+  {"ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "body_file": "helper-home.xml"},
+  {"note": "a failure with no dump behind it is not waited out",
+   "ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "unreachable": "Connection refused"},
+  {"adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}
+]

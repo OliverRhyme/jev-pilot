@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use jev_pilot::desk::{Answer, Desk};
+use jev_pilot::act::Operation;
+use jev_pilot::desk::Desk;
+use jev_pilot::pilot::Resolution;
 
 /// A desk whose file is only ever looked at on purpose.
 ///
@@ -35,15 +37,17 @@ fn a_nudge_makes_the_desk_read_its_file_at_once() {
     });
 
     let began = std::time::Instant::now();
-    let reply = desk
-        .ask(&serde_json::json!({"kind": "which_action"}), "")
-        .expect("an answer");
+    let reply = an_impasse_and_choose(&desk).expect("an answer");
     let took = began.elapsed();
 
-    match reply {
-        Answer::File(value) => assert_eq!(value["operation"], "back"),
-        Answer::Typed(line) => panic!("an empty line is a nudge, not an answer: {line:?}"),
-    }
+    // An empty line taken for an answer would name nothing, and stop the run.
+    assert_eq!(
+        reply,
+        Resolution::Choose {
+            operation: Operation::Back,
+            target: None
+        }
+    );
     assert!(
         took < Duration::from_secs(5),
         "it waited for the next look: {took:?}"
@@ -62,15 +66,16 @@ fn a_typed_answer_still_comes_straight_back() {
     });
 
     let began = std::time::Instant::now();
-    let reply = desk
-        .ask(&serde_json::json!({"kind": "which_action"}), "")
-        .expect("an answer");
+    let reply = an_impasse_and_choose(&desk).expect("an answer");
     let took = began.elapsed();
 
-    match reply {
-        Answer::Typed(line) => assert_eq!(line, "tap 3"),
-        Answer::File(value) => panic!("nothing wrote a file: {value}"),
-    }
+    assert_eq!(
+        reply,
+        Resolution::Choose {
+            operation: Operation::Tap,
+            target: Some(3)
+        }
+    );
     assert!(
         took < Duration::from_secs(5),
         "it waited for the next look: {took:?}"
@@ -127,9 +132,10 @@ fn the_question_marks_the_rows_that_are_covered() {
 fn words_given_with_an_answer_are_the_words_typed() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        use jev_pilot::device::{Command, Device};
+        use jev_pilot::device::{Command, Device, Performed};
         use jev_pilot::pilot::{Impasse, Judge, Pilot, Writing};
         use jev_pilot::platform::Android;
+        use jev_pilot::platform::Platform;
         use jev_pilot::snapshot::{Bounds, Element, Snapshot};
         use jev_pilot::step::{StepAnswers, StepQuestions};
         use std::rc::Rc;
@@ -137,6 +143,9 @@ fn words_given_with_an_answer_are_the_words_typed() {
         struct Form(Vec<Command>);
         impl Device for Form {
             type Error = std::convert::Infallible;
+            fn platform(&self) -> &dyn Platform {
+                &Android
+            }
             fn observe(&mut self) -> Result<Snapshot, Self::Error> {
                 Ok(Snapshot::new(vec![Element {
                     label: "Amount".into(),
@@ -151,9 +160,9 @@ fn words_given_with_an_answer_are_the_words_typed() {
                 }])
                 .expect("a screen"))
             }
-            fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+            fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
                 self.0.push(command.clone());
-                Ok(())
+                Ok(Performed::Done)
             }
         }
         struct Unsure(std::cell::Cell<bool>);
@@ -193,14 +202,10 @@ fn words_given_with_an_answer_are_the_words_typed() {
         });
         let desk = Rc::new(desk);
         let (choosing, writing) = (Rc::clone(&desk), Rc::clone(&desk));
-        let mut pilot = Pilot::new(
-            Form(Vec::new()),
-            Unsure(std::cell::Cell::new(false)),
-            &Android,
-        )
-        .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid"))
-        .escalating_to(move |impasse: &Impasse<'_>| choosing.choose(impasse))
-        .writing_with(move |request: &Writing<'_>| writing.compose(request));
+        let mut pilot = Pilot::new(Form(Vec::new()), Unsure(std::cell::Cell::new(false)))
+            .requiring(jev_pilot::judgment::Confidence::new(0.6).expect("valid"))
+            .escalating_to(move |impasse: &Impasse<'_>| choosing.choose(impasse))
+            .writing_with(move |request: &Writing<'_>| writing.compose(request));
         let _ = pilot.pursue("Send 50");
         let typed = pilot.device().0.iter().find_map(|command| match command {
             Command::TypeText { text, .. } => Some(text.to_string()),
@@ -344,9 +349,9 @@ fn a_phones_question_says_nothing_of_tabs_or_addresses() {
 #[test]
 fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     use jev_pilot::act::{DialogReply, Operation};
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Pilot, Writing};
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{Bounds, Dialog, DialogKind, Element, Snapshot};
     use jev_pilot::step::{StepAnswers, StepQuestions};
     use std::rc::Rc;
@@ -365,13 +370,13 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
                 Operation::Blocked,
             ]
         }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
-        }
     }
     struct Page(Vec<Command>);
     impl Device for Page {
         type Error = std::convert::Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Web
+        }
         fn observe(&mut self) -> Result<Snapshot, Self::Error> {
             let rows = ["Save", "Cancel"]
                 .iter()
@@ -399,9 +404,9 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
                 snapshot.with_keyboard_open(true)
             })
         }
-        fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+        fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
             self.0.push(command.clone());
-            Ok(())
+            Ok(Performed::Done)
         }
     }
     struct Accepts(std::cell::Cell<bool>);
@@ -434,7 +439,7 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     .expect("a desk");
     let desk = Rc::new(desk);
     let writing = Rc::clone(&desk);
-    let mut pilot = Pilot::new(Page(Vec::new()), Accepts(std::cell::Cell::new(false)), &Web)
+    let mut pilot = Pilot::new(Page(Vec::new()), Accepts(std::cell::Cell::new(false)))
         .writing_with(move |request: &Writing<'_>| writing.compose(request));
 
     pilot.pursue("Name the draft").expect("the run completes");
@@ -444,5 +449,359 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
         Some(&Command::Dialog(DialogReply::Accept {
             words: Some("Quarterly plan".into())
         })),
+    );
+}
+
+/// A step as the loop reports it, with nothing on screen worth recording.
+fn a_step(index: u32) -> jev_pilot::pilot::StepReport<'static> {
+    use jev_pilot::judgment::{Confidence, Progress};
+    jev_pilot::pilot::StepReport {
+        index,
+        rows: vec!["Settings".to_owned()],
+        says: vec!["Welcome".to_owned()],
+        unavailable: Vec::new(),
+        repeating: None,
+        app: Some("com.example"),
+        url: None,
+        chosen: None,
+        secret: None,
+        operation_confidence: Confidence::new(0.8).expect("valid"),
+        target_confidence: None,
+        goal_met: Progress::UnderWay,
+        is_error_screen: 0.1,
+        outcome: None,
+        acted: false,
+        read_ms: 5,
+        step_ms: 9,
+        waited_ms: 0,
+        judged_ms: 3,
+        settled_ms: 0,
+    }
+}
+
+/// Each step a run takes is one JSON line in `steps.jsonl`, the transcript an
+/// outside program reads to see where a run has got to.
+#[test]
+fn a_step_is_recorded_as_one_line_of_the_transcript() {
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-record");
+
+    desk.record(&a_step(1));
+    desk.record(&a_step(2));
+
+    let transcript = std::fs::read_to_string(dir.join("steps.jsonl")).expect("a transcript");
+    let lines: Vec<serde_json::Value> = transcript
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON value per line"))
+        .collect();
+    assert_eq!(lines.len(), 2, "{transcript}");
+    assert_eq!(lines[1]["step"], 2);
+    assert_eq!(lines[1]["app"], "com.example");
+    assert_eq!(lines[1]["rows"], serde_json::json!(["Settings"]));
+    assert_eq!(lines[1]["screen_says"], serde_json::json!(["Welcome"]));
+    assert_eq!(lines[1]["goal_met"], "under way");
+    assert_eq!(lines[1]["acted"], false);
+}
+
+/// A run that ends writes down how, once, in `ending.json`, and takes away any
+/// question it left, which nobody is now there to answer.
+#[test]
+fn a_run_that_ends_leaves_its_ending_on_the_desk() {
+    use jev_pilot::desk::Closing;
+    use jev_pilot::pilot::Ending;
+
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-close");
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 3 },
+        actions: 2,
+    });
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["ending"], "OutOfSteps { limit: 3 }");
+    assert_eq!(ending["actions"], 2);
+    assert!(ending.get("note").is_none(), "{ending}");
+    assert!(!dir.join("ask.json").exists(), "the question it left");
+}
+
+/// A goal met before anything was done is often a stale screen left by an
+/// earlier run, so the ending says so.
+#[test]
+fn an_ending_with_nothing_done_says_so() {
+    use jev_pilot::act::Outcome;
+    use jev_pilot::desk::Closing;
+    use jev_pilot::pilot::Ending;
+
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-close-idle");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::Finished(Outcome::Achieved),
+        actions: 0,
+    });
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["ending"], "Finished(Achieved)");
+    assert!(
+        ending["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("nothing was done"),
+        "{ending}"
+    );
+}
+
+/// A run that starts on a desk an earlier run used starts it clean: a question,
+/// an answer, steps or an ending left there belong to that run, and read as
+/// this one's they would answer the wrong impasse or end a run before it began.
+#[test]
+fn a_run_that_starts_on_a_used_desk_finds_nothing_of_the_last_one() {
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-used");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a desk");
+    for (name, left) in [
+        ("ask.json", r#"{"kind":"which_action","step":7}"#),
+        ("answer.json", r#"{"operation":"tap"}"#),
+        ("steps.jsonl", "{\"step\":7}\n"),
+        ("ending.json", r#"{"ending":"ErrorScreen","actions":4}"#),
+    ] {
+        std::fs::write(dir.join(name), left).expect("left by the last run");
+    }
+
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let _desk = Desk::at(dir.clone(), typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+
+    for name in ["ask.json", "answer.json", "steps.jsonl", "ending.json"] {
+        assert!(!dir.join(name).exists(), "{name} from the last run");
+    }
+}
+
+/// An impasse as a run on a phone would put it.
+fn an_impasse_and_choose(desk: &Desk) -> std::io::Result<jev_pilot::pilot::Resolution> {
+    use jev_pilot::act::{Indecision, Operation};
+    use jev_pilot::judgment::Confidence;
+    use jev_pilot::pilot::Impasse;
+
+    let rows = vec!["Settings".to_owned(), "Wi-Fi".to_owned()];
+    desk.choose(&Impasse {
+        goal: "Open Wi-Fi",
+        step: 2,
+        because: &Indecision::Covered,
+        leaning: Operation::Tap,
+        operation_confidence: Confidence::new(0.5).expect("valid"),
+        target_confidence: None,
+        alternatives: &[],
+        rows: &rows,
+        covered: &[],
+        keyboard_open: false,
+        unavailable: &[],
+        fields: &[],
+        tabs: &[],
+        destinations: &[],
+        says: &[],
+        operations: &[Operation::Tap, Operation::Back],
+        previous: None,
+        lately: &[],
+    })
+}
+
+/// Wait, briefly, for the attendant to see the run asking.
+fn asked(attendant: &jev_pilot::desk::Attendant) -> String {
+    use jev_pilot::desk::DeskState;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let DeskState::Asking(question) = attendant.standing() {
+            return question;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the run never asked");
+}
+
+/// Both ends of one desk: what the run asks is what the attendant sees, and
+/// what the attendant answers is what the run gets, with no file written by
+/// hand in between.
+#[test]
+fn a_question_asked_by_a_run_is_what_the_attendant_sees_and_its_answer_is_what_the_run_gets() {
+    use jev_pilot::act::Operation;
+    use jev_pilot::desk::Attendant;
+    use jev_pilot::pilot::Resolution;
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-both-ends");
+    let _ = std::fs::remove_dir_all(&dir);
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (sender, typed) = std::sync::mpsc::channel();
+    let run = std::thread::spawn(move || {
+        let desk = Desk::at(dir, typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+        an_impasse_and_choose(&desk)
+    });
+
+    let question = asked(&attendant);
+    let question: serde_json::Value = serde_json::from_str(&question).expect("JSON");
+    assert_eq!(question["kind"], "which_action");
+    assert_eq!(question["rows"], serde_json::json!(["Settings", "Wi-Fi"]));
+
+    attendant
+        .answer(&serde_json::json!({"operation": "back"}), || {
+            sender.send(String::new()).expect("nudged");
+        })
+        .expect("answered");
+
+    let resolution = run.join().expect("the run").expect("an answer");
+    assert_eq!(
+        resolution,
+        Resolution::Choose {
+            operation: Operation::Back,
+            target: None
+        }
+    );
+}
+
+/// Answering must not come straight back with the question just answered.
+/// The run takes the answer off its desk in its own time, so for a moment the
+/// old question is still lying there, and a caller told to answer it again
+/// would answer it for ever. The next question, though, is news.
+#[test]
+fn the_answered_question_is_not_handed_back_but_the_next_one_is() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-answered");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    // Written as the run writes it, which is the desk's documented format.
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action","step":3}"#).expect("asked");
+
+    let answered = attendant
+        .answer(&serde_json::json!({"operation": "tap", "target": 1}), || ())
+        .expect("answered");
+
+    assert_eq!(attendant.standing_after(&answered), DeskState::Working);
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action","step":4}"#).expect("asked");
+    let DeskState::Asking(question) = attendant.standing_after(&answered) else {
+        panic!("the next question should come back");
+    };
+    assert!(question.contains("\"step\":4"), "{question}");
+}
+
+/// A question still being written is not a question yet. The run writes it in
+/// place, and a look that lands before its words arrive must not hand back an
+/// empty one.
+#[test]
+fn a_question_half_written_is_not_handed_out() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-half-written");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    std::fs::write(dir.join("ask.json"), "").expect("begun");
+
+    assert_eq!(attendant.standing(), DeskState::Working);
+}
+
+/// A run that has ended is over as its desk shows it, with how it went, and
+/// its steps are still there to read.
+#[test]
+fn an_ended_run_is_over_with_its_ending_and_its_steps() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+    use jev_pilot::pilot::Ending;
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-over");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let desk = Desk::at(dir, typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+    assert_eq!(attendant.steps(), None, "no steps yet");
+
+    desk.record(&a_step(1));
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 1 },
+        actions: 1,
+    });
+
+    let DeskState::Over(how) = attendant.standing() else {
+        panic!("it is over");
+    };
+    assert!(how.contains("ending : OutOfSteps { limit: 1 }"), "{how}");
+    let steps = attendant.steps().expect("steps");
+    assert!(steps.contains("\"step\":1"), "{steps}");
+}
+
+/// A question taken away because nobody will answer it (the run was stopped)
+/// goes with any answer to it, so nothing reading the desk afterwards takes
+/// them for a live impasse.
+#[test]
+fn a_withdrawn_question_is_gone_with_its_answer() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-withdrawn");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    attendant
+        .answer(&serde_json::json!({"operation": "back"}), || ())
+        .expect("answered");
+
+    attendant.withdraw();
+
+    assert_eq!(attendant.standing(), DeskState::Working);
+    assert!(!dir.join("answer.json").exists(), "the answer to it");
+}
+
+/// A fresh desk is made when there is none, as a first run needs, and one an
+/// earlier run left is emptied: its question, answer, steps and ending all
+/// belong to that run.
+#[test]
+fn a_fresh_desk_holds_nothing_of_an_earlier_run() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-fresh");
+    let _ = std::fs::remove_dir_all(&dir);
+    let attendant = Attendant::fresh(dir.clone()).expect("made");
+    assert!(dir.is_dir());
+    for (name, left) in [
+        ("ask.json", r#"{"kind":"which_action","step":7}"#),
+        ("answer.json", r#"{"operation":"tap"}"#),
+        ("steps.jsonl", "{\"step\":7}\n"),
+        ("ending.json", r#"{"ending":"ErrorScreen","actions":4}"#),
+    ] {
+        std::fs::write(dir.join(name), left).expect("left by the last run");
+    }
+
+    let again = Attendant::fresh(dir.clone()).expect("emptied");
+
+    assert_eq!(again.standing(), DeskState::Working);
+    assert_eq!(again.steps(), None);
+    assert!(
+        !dir.join("answer.json").exists(),
+        "an answer meant for the last run"
+    );
+    assert_eq!(attendant.dir(), dir.as_path());
+}
+
+/// A run that fails (its device went away, the judge could not be reached,
+/// nobody answered its question) writes down why, so whatever is answering
+/// hears that it is over and why rather than waiting on a run that is gone.
+#[test]
+fn a_run_that_fails_leaves_an_ending_that_says_why() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-failed");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let desk = Desk::at(dir.clone(), typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+
+    desk.close(&Closing::Failed(&"escalation: nobody answered within 300s"));
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["failed"], "escalation: nobody answered within 300s");
+    let DeskState::Over(how) = attendant.standing() else {
+        panic!("a failed run is over");
+    };
+    assert!(
+        how.contains("failed : escalation: nobody answered within 300s"),
+        "{how}"
     );
 }

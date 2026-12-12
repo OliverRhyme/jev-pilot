@@ -7,7 +7,7 @@
 
 use jev_pilot::act::Catalog;
 use jev_pilot::client::Evaluation;
-use jev_pilot::platform::{Android, Platform};
+use jev_pilot::platform::Android;
 use jev_pilot::step::{StepAnswers, StepQuestions};
 
 const SETTINGS: &str = include_str!("fixtures/settings.xml");
