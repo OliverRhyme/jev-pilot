@@ -470,9 +470,11 @@ three things at once has no coherent yes.
 
 ## Platforms
 
-`Platform` abstracts the only two things that actually differ: how a hierarchy
-is spelled, and which system gestures exist. Android has a system Back button;
-iOS does not, so an iOS catalog never offers one.
+`Platform` is what a kind of device is called and which system gestures it has.
+Android has a system Back button; iOS does not, so an iOS catalog never offers
+one. How a screen is spelled is the device's own business: each reader belongs
+to the device that has such a description (a UIAutomator dump, an XCUITest
+hierarchy, a page read), and the device names its platform to the run.
 
 | | Hierarchy | System gestures | Status |
 |---|---|---|---|

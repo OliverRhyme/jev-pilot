@@ -19,9 +19,10 @@
 //!
 //! # Platforms
 //!
-//! [`platform::Platform`] abstracts the two things that actually differ between
-//! Android and iOS: how a UI hierarchy is spelled, and which system gestures
-//! exist. Everything else — snapshots, catalogs, judgments — is shared.
+//! [`platform::Platform`] is what differs between one kind of device and
+//! another at the decision: its name, and which system gestures exist. How a
+//! screen is read belongs to each device's own reader. Everything else —
+//! snapshots, catalogs, judgments — is shared.
 //!
 //! [TypeSafe Jev]: https://typesafe.ai/
 

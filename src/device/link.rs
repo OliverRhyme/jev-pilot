@@ -843,7 +843,6 @@ fn read_via_cli<H: Host>(host: &H, adb: &Adb) -> Result<Snapshot, AdbError> {
 
 /// Parse a hierarchy document as Android describes screens.
 fn parse(raw: &str) -> Result<Snapshot, AdbError> {
-    use crate::platform::Platform as _;
     let document = Adb::extract_hierarchy(raw).ok_or(AdbError::NoActiveWindow)?;
     crate::platform::Android
         .parse_hierarchy(document)

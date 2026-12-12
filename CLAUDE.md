@@ -95,9 +95,12 @@ screen, and the loop does not know which it is driving.
   `end(Ended)` once per step and asks it pure questions (`would_repeat`, `patience`,
   `may_scroll`, `look_again`), and `tests/memory.rs` tests it with no device or judge. The
   keys of a PIN stay in `Pilot`, zeroized; the memory holds only the count.
-- **`platform`**: `Platform` covers only hierarchy parsing and the system gestures available. The
-  Android reader is verified on a Pixel 8 Pro. The iOS reader has never run on hardware, and its
-  fixture was written by hand.
+- **`platform`**: `Platform` is a kind of device's name and the operations it can carry out
+  (`name`, `operations`), and nothing about reading screens. The readers are each device's own:
+  `Android::parse_hierarchy` and `Ios::parse_hierarchy` are inherent methods, and the browser
+  reads a `PageRead` with `Browser::snapshot_from` (a browser fixture is a `PageRead` in JSON,
+  deserialised by the test). The Android reader is verified on a Pixel 8 Pro. The iOS reader has
+  never run on hardware, and its fixture was written by hand.
 - **`device`**: `Device` turns an `Act` into a `Command`. The `Device::Command` enum is
   deliberately *not* `#[non_exhaustive]`, so a new gesture must be handled by every adapter. The
   browser-only commands `Press`/`Fill` (a point plus the engine's opaque node key), `Navigate`,

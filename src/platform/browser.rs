@@ -9,8 +9,8 @@
 //! Nothing here touches a browser, so a page read recorded once reads the same
 //! way every time.
 
+use super::Platform;
 use super::page::{Checked, NodeStates, PageBox, PageNode, PageRead};
-use super::{HierarchyError, Platform};
 use crate::act::Operation;
 use crate::snapshot::{Bounds, Dialog, DialogKind, Element, MAX_ELEMENTS, NodeKey, Snapshot, Tab};
 use std::collections::HashMap;
@@ -136,9 +136,9 @@ impl Browser {
 
     /// Build the snapshot a page read describes.
     ///
-    /// The same reading [`Platform::parse_hierarchy`] does, without the round
-    /// trip through JSON. Quiet time is the engine's to add afterwards, with
-    /// [`Snapshot::quiet_for`].
+    /// The Browser platform's reader: a browser has no hierarchy to parse,
+    /// only the page read its engine gives. Quiet time is the engine's to add
+    /// afterwards, with [`Snapshot::quiet_for`].
     #[must_use]
     pub fn snapshot_from(&self, read: &PageRead) -> Snapshot {
         let page = Page::new(read, self.band);
@@ -208,14 +208,6 @@ impl Platform for Browser {
 
     fn operations(&self) -> &'static [Operation] {
         OPERATIONS
-    }
-
-    fn parse_hierarchy(&self, raw: &str) -> Result<Snapshot, HierarchyError> {
-        let read: PageRead =
-            serde_json::from_str(raw).map_err(|error| HierarchyError::Malformed {
-                detail: error.to_string().into_boxed_str(),
-            })?;
-        Ok(self.snapshot_from(&read))
     }
 }
 

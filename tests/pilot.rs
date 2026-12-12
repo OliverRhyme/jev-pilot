@@ -4,7 +4,7 @@ use jev_pilot::act::{Direction, Indecision, Outcome};
 use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Confidence;
 use jev_pilot::pilot::{Ending, Judge, Pilot};
-use jev_pilot::platform::{Android, Platform};
+use jev_pilot::platform::Android;
 use jev_pilot::snapshot::Snapshot;
 use jev_pilot::step::{StepAnswers, StepQuestions};
 use std::convert::Infallible;
@@ -1890,7 +1890,7 @@ mod browser {
     use jev_pilot::act::{DialogReply, Operation, Outcome};
     use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Ending, Pilot, Writing};
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{
         Bounds, Dialog, DialogKind, Element, NodeKey, Snapshot, Tab, TabKey,
     };
@@ -1920,9 +1920,6 @@ mod browser {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
 

@@ -351,7 +351,7 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     use jev_pilot::act::{DialogReply, Operation};
     use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Pilot, Writing};
-    use jev_pilot::platform::{HierarchyError, Platform};
+    use jev_pilot::platform::Platform;
     use jev_pilot::snapshot::{Bounds, Dialog, DialogKind, Element, Snapshot};
     use jev_pilot::step::{StepAnswers, StepQuestions};
     use std::rc::Rc;
@@ -369,9 +369,6 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
     struct Page(Vec<Command>);

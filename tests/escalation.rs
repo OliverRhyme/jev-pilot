@@ -786,7 +786,6 @@ fn a_run_getting_nowhere_asks_before_it_ends() {
 /// A browser-shaped page with two other tabs, for the tests below.
 mod web {
     use super::{Command, Device, Infallible, Operation, Performed, Platform, Snapshot};
-    use jev_pilot::platform::HierarchyError;
     use jev_pilot::snapshot::{Bounds, Element, Tab, TabKey};
 
     pub struct Web;
@@ -803,9 +802,6 @@ mod web {
                 Operation::Done,
                 Operation::Blocked,
             ]
-        }
-        fn parse_hierarchy(&self, _raw: &str) -> Result<Snapshot, HierarchyError> {
-            unreachable!("these tests build snapshots by hand")
         }
     }
     pub struct Browser(pub Vec<Command>);

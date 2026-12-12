@@ -813,7 +813,6 @@ fn code_form(code_holds: &str) -> String {
 /// it is for; a name, a mobile number, a promo code and an address are not.
 #[test]
 fn an_android_field_for_a_one_time_code_takes_a_secret_and_others_do_not() {
-    use jev_pilot::platform::Platform as _;
     let screen = Android
         .parse_hierarchy(&code_form("482913"))
         .expect("parses");
@@ -840,7 +839,6 @@ fn an_android_field_for_a_one_time_code_takes_a_secret_and_others_do_not() {
 /// A field that holds more than a code could is not one, whatever it is called.
 #[test]
 fn an_android_field_holding_more_than_a_code_is_not_a_code_field() {
-    use jev_pilot::platform::Platform as _;
     let screen = Android
         .parse_hierarchy(&code_form("12 Rizal Avenue, Quezon City"))
         .expect("parses");
@@ -856,7 +854,6 @@ struct CodeForm {
 impl Device for CodeForm {
     type Error = Infallible;
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
-        use jev_pilot::platform::Platform as _;
         let holds = if self.typed.is_empty() { "" } else { "482913" };
         let mut xml = code_form(holds);
         // The screen moves a little after each action, as a real one does.
@@ -937,7 +934,6 @@ fn a_one_time_code_is_refused_for_a_name_or_a_mobile_number() {
 /// code box; on a screen that says nothing of a code it is not.
 #[test]
 fn an_unnamed_box_on_a_screen_asking_for_a_code_takes_a_secret() {
-    use jev_pilot::platform::Platform as _;
     let box_and = |words: &str| {
         format!(
             "<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><hierarchy rotation=\"0\">\

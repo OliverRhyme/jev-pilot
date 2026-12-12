@@ -43,8 +43,19 @@ impl Platform for Android {
     fn operations(&self) -> &'static [Operation] {
         OPERATIONS
     }
+}
 
-    fn parse_hierarchy(&self, raw: &str) -> Result<Snapshot, HierarchyError> {
+impl Android {
+    /// Read a UIAutomator hierarchy into an observation.
+    ///
+    /// The reading is this platform's own rather than part of [`Platform`]:
+    /// nothing reads a hierarchy without knowing which platform spelled it,
+    /// and a browser has no hierarchy at all.
+    ///
+    /// # Errors
+    /// Returns [`HierarchyError`] when the hierarchy is unreadable, or holds
+    /// more actionable elements than a single judgment can address.
+    pub fn parse_hierarchy(&self, raw: &str) -> Result<Snapshot, HierarchyError> {
         let document =
             roxmltree::Document::parse(raw).map_err(|error| HierarchyError::Malformed {
                 detail: error.to_string().into_boxed_str(),

@@ -6,9 +6,9 @@
 #![cfg(feature = "browser")]
 
 use jev_pilot::act::Operation;
+use jev_pilot::platform::Platform;
 use jev_pilot::platform::browser::{BAND_VIEWPORTS, Browser};
 use jev_pilot::platform::page::{NodeStates, PageBox, PageNode, PageRead, PageTab, Viewport};
-use jev_pilot::platform::{HierarchyError, Platform};
 use jev_pilot::snapshot::{MAX_ELEMENTS, NodeKey, Snapshot, TabKey, TapError};
 
 fn fixture(name: &str) -> Snapshot {
@@ -17,9 +17,8 @@ fn fixture(name: &str) -> Snapshot {
         env!("CARGO_MANIFEST_DIR")
     ))
     .expect("fixture exists");
-    Browser::default()
-        .parse_hierarchy(&raw)
-        .expect("fixture parses")
+    let read: PageRead = serde_json::from_str(&raw).expect("fixture parses");
+    Browser::default().snapshot_from(&read)
 }
 
 fn rows(snapshot: &Snapshot) -> Vec<(String, Option<String>)> {
@@ -133,25 +132,6 @@ fn the_browser_set_has_no_phone_only_operations() {
     ] {
         assert!(!offered.contains(&refused), "{refused:?} is not offered");
     }
-}
-
-#[test]
-fn malformed_json_is_not_a_page_read() {
-    let error = Browser::default().parse_hierarchy("not json").unwrap_err();
-    assert!(matches!(error, HierarchyError::Malformed { .. }));
-}
-
-#[test]
-fn parsing_json_and_reading_directly_agree() {
-    let raw = std::fs::read_to_string(format!(
-        "{}/tests/fixtures/browser/github-repo.json",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
-    let page: PageRead = serde_json::from_str(&raw).unwrap();
-    let direct = Browser::default().snapshot_from(&page);
-    let parsed = Browser::default().parse_hierarchy(&raw).unwrap();
-    assert_eq!(direct.fingerprint(), parsed.fingerprint());
 }
 
 // --- which nodes become rows ---
@@ -458,7 +438,8 @@ fn a_band_of_zero_offers_only_the_viewport() {
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    let snapshot = Browser::with_band(0.0).parse_hierarchy(&raw).unwrap();
+    let read: PageRead = serde_json::from_str(&raw).unwrap();
+    let snapshot = Browser::with_band(0.0).snapshot_from(&read);
     let shown = labels(&snapshot);
     assert!(shown.contains(&"Result title 5".to_string()));
     assert!(!shown.contains(&"Result title 6".to_string()));

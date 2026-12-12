@@ -1,16 +1,20 @@
-//! What actually differs between one mobile platform and another.
+//! What actually differs between one kind of device and another.
 //!
-//! Two things, and only two: how a UI hierarchy is spelled, and which system
-//! gestures exist. Everything else — snapshots, catalogs, judgments, the shape
-//! of a step — is shared, so adding a platform means implementing [`Platform`]
-//! and nothing more.
+//! [`Platform`] is what a kind of device is called and which operations it can
+//! be told to carry out. How its screens are read is not part of it: each
+//! reader belongs to the device that has such a description to read (a phone's
+//! hierarchy through `Android::parse_hierarchy`,
+//! a browser's page read through `Browser::snapshot_from`), and nothing reads
+//! a screen without knowing which kind of device described it. Adding a
+//! platform means its operations here, plus a [`Device`](crate::Device) that
+//! reads and acts.
 //!
 //! The capability half matters more than it looks. Android has a system Back
 //! button and iOS does not, so a catalog built for iOS must never offer one:
 //! a model cannot be blamed for choosing an action it was told was available.
 
 use crate::act::Operation;
-use crate::snapshot::{Snapshot, TooManyElements};
+use crate::snapshot::TooManyElements;
 use core::fmt;
 
 #[cfg(feature = "android")]
@@ -71,7 +75,7 @@ impl From<TooManyElements> for HierarchyError {
     }
 }
 
-/// A mobile platform the worker can drive.
+/// What a kind of device is called, and what it can be told to do.
 ///
 /// Object-safe on purpose: a tool that handles whichever device is plugged in
 /// holds a `&dyn Platform` chosen at runtime.
@@ -86,11 +90,4 @@ pub trait Platform: Send + Sync {
     /// instance, and offering one would invite a decision the device cannot
     /// carry out.
     fn operations(&self) -> &'static [Operation];
-
-    /// Read a platform-native UI hierarchy into an observation.
-    ///
-    /// # Errors
-    /// Returns [`HierarchyError`] when the hierarchy is unreadable, or holds
-    /// more actionable elements than a single judgment can address.
-    fn parse_hierarchy(&self, raw: &str) -> Result<Snapshot, HierarchyError>;
 }
