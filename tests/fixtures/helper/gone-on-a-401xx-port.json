@@ -1,0 +1,7 @@
+[
+  {"include": "attach"},
+  {"note": "the helper is gone; the reason happens to contain 401, in the port number",
+   "ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper",
+   "unreachable": "io: connection to 127.0.0.1:40123 refused"},
+  {"adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}
+]

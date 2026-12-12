@@ -45,7 +45,9 @@ node --test 'extension/test/*.test.js'
   and the code uses let-chains (1.88).
 - The tests are pure and need no device, browser or API key. The loop runs against a scripted
   `Judge`, `adb` invocations are tested as argument vectors, and hierarchy parsing uses the XML
-  dumps in `tests/fixtures/`. DevTools traffic is checked as JSON messages over a scripted wire;
+  dumps in `tests/fixtures/`. Whole Android runs (`tests/link.rs`) are played through a scripted
+  `Host` against the conversations in `tests/fixtures/helper/` (its `README.md` gives the format):
+  every adb call, request and wait must be the next turn, so a wait is checked and never spent. DevTools traffic is checked as JSON messages over a scripted wire;
   `tests/fixtures/cdp/` holds a real Chrome's replies (how to record them again is at the top of
   `tests/cdp.rs`), and `tests/fixtures/browser/` holds page reads for the Browser platform.
   `tests/fixtures/extension/` holds recorded bridge conversations (its `README.md` gives the
@@ -96,10 +98,18 @@ screen, and the loop does not know which it is driving.
   the next step's previous action and in the transcript. `Device::refused()` (defaulted to `false`)
   says a browser refused the command at click time: it was never made, so it is neither a repeat
   nor an action taken.
-  `adb.rs` shells out to `adb`, and its argument building (remote shell quoting, the ASCII limit of
-  `input text`) is pure. `helper.rs` handles the on-device accessibility helper (about 50ms per
-  read, against about 2.5s for `uiautomator dump`). The reader is chosen once per run, because a
-  `uiautomator dump` unbinds the helper's accessibility service.
+  `adb.rs` builds `adb` invocations as pure argument vectors (remote shell quoting, the ASCII
+  limit of `input text`), and `AdbDevice<H: Host = Machine>` runs them through `host::Host`: run
+  adb, hold and release a long-running adb, make one loopback request (a status is an answer, so a
+  refused token is a 401 read as a number), and pause. `Machine` is the real host; tests script
+  one. `link::HelperLink` decides how a screen is read across three readers (the helper, about
+  50ms; the privileged reader for a window withheld from it, about 200ms; `uiautomator dump`, about
+  2.5s), holds the helper's tunnel and session token, pushes the token again once on a 401, and
+  delivers helper gestures; `AdbDevice` keeps the shell gestures, display size, navigation mode
+  and installing. `helper.rs` holds the helper's constants, provisioning, ping and gesture bodies.
+  The reader is chosen once per run, because a `uiautomator dump` unbinds the helper's
+  accessibility service; a withheld screen is borrowed for that screen alone. Opening the link
+  never installs anything.
 - **`desk`**: where an impasse question goes. The terminal (stdin) and `<desk>/answer.json` are
   both live, and whichever answers first wins. A blank stdin line means "check the desk now".
   The folder has two ends: `Desk` is the run's (it asks, `record`s each step to `steps.jsonl`,

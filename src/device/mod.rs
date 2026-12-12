@@ -10,6 +10,14 @@
 #[cfg_attr(docsrs, doc(cfg(feature = "android")))]
 pub mod adb;
 pub mod helper;
+/// What the Android adapter needs from the machine it runs on.
+#[cfg(feature = "android")]
+#[cfg_attr(docsrs, doc(cfg(feature = "android")))]
+pub mod host;
+/// How an Android screen is read, and the run's link to the on-device helper.
+#[cfg(feature = "android")]
+#[cfg_attr(docsrs, doc(cfg(feature = "android")))]
+pub mod link;
 
 use crate::act::{Act, DialogReply, Direction, Swipe, SystemAct};
 use crate::snapshot::{NodeKey, Point, Snapshot, TabKey, TapError};

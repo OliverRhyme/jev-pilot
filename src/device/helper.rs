@@ -3,7 +3,9 @@
 //! `uiautomator dump` spawns a JVM and waits a hardcoded second for the
 //! accessibility event stream to fall quiet, costing about 2.5s per
 //! observation. The helper in `helper/` holds an accessibility session open
-//! and answers in about 50ms over a loopback port.
+//! and answers in about 50ms over a loopback port. Which reader answers a
+//! run's screens, and when the helper is given up, is decided in
+//! `device::link`; this module is the helper's contract and its provisioning.
 //!
 //! # These two cannot be mixed within a run
 //!
@@ -416,156 +418,6 @@ const fn unsafe_free_slice(bytes: &[u8], start: usize, end: usize) -> &[u8] {
     bytes.split_at(end).0.split_at(start).1
 }
 
-/// Where a run reads screens from, and why.
-///
-/// The helper is an optimisation. Everything works without it — slower, and
-/// with `uiautomator`'s occasional malformed boxes — so nothing here ever
-/// fails a run for its absence.
-///
-/// Falling back is **one way**. `uiautomator dump` opens a `UiAutomation`
-/// connection, and Android unbinds every accessibility service while one is
-/// alive: the first CLI read silences the helper for about 1.5s. A reader that
-/// tried to return would fail, fall back, and pay both costs on every
-/// observation for the rest of the run. So the first failure settles it, and
-/// the reason kept is the first one — what explains the run, rather than what
-/// it led to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reader {
-    uses_helper: bool,
-    why: Option<Box<str>>,
-    borrowed: u32,
-    rebinding: bool,
-}
-
-impl Reader {
-    /// Reading through the helper.
-    #[must_use]
-    pub const fn helper() -> Self {
-        Self {
-            uses_helper: true,
-            why: None,
-            borrowed: 0,
-            rebinding: false,
-        }
-    }
-
-    /// Reading through `uiautomator dump`, for the stated reason.
-    #[must_use]
-    pub fn cli(why: impl Into<Box<str>>) -> Self {
-        Self {
-            uses_helper: false,
-            why: Some(why.into()),
-            borrowed: 0,
-            rebinding: false,
-        }
-    }
-
-    /// Whether screens are coming from the helper.
-    #[must_use]
-    pub const fn uses_helper(&self) -> bool {
-        self.uses_helper
-    }
-
-    /// Why the CLI is being used, when it is.
-    #[must_use]
-    pub fn why(&self) -> Option<&str> {
-        self.why.as_deref()
-    }
-
-    /// Whether a CLI reading should replace the helper's and end its use.
-    ///
-    /// An empty screen from the helper is not proof of an empty screen. Some
-    /// windows are simply not served to an accessibility service: measured on
-    /// a Pixel, Settings' Internet panel gave the helper one window and four
-    /// nodes while `uiautomator dump` gave 111, and the platform's own window
-    /// list showed the application window present, focused and active the
-    /// whole time. `UiAutomation` is a privileged connection; an accessibility
-    /// service asking for that window's content is given nothing.
-    ///
-    /// A screen that neither can read is genuinely empty — mid-transition, or
-    /// a video filling the display — and is no reason to give up the helper
-    /// for the rest of the run.
-    #[must_use]
-    pub const fn cli_saw_more(helper_rows: usize, cli_rows: usize) -> bool {
-        helper_rows == 0 && cli_rows > 0
-    }
-
-    /// The reason to record when the helper could not see a screen something
-    /// privileged could, naming which reader saw it.
-    #[must_use]
-    pub fn blind_to_this_screen(rows: usize, reader: &str) -> String {
-        format!(
-            "the helper read no rows from a screen {reader} read {rows} from, \
-             so that window is not served to an accessibility service"
-        )
-    }
-
-    /// Read this one screen through the CLI, and keep the helper for the next.
-    ///
-    /// A screen the helper cannot see is a property of that screen, not of the
-    /// helper: Settings' Wi-Fi panel is withheld from accessibility services
-    /// while the rest of Settings is not. Giving the helper up for the whole
-    /// run would pay 2.5s on every later read to solve a problem that ended
-    /// with that screen.
-    ///
-    /// The dump this implies silences the helper for about 1.5s, so the next
-    /// failure is forgiven once — see [`Self::forgives_a_failure`].
-    pub fn borrow_cli(&mut self, why: impl Into<Box<str>>) {
-        self.borrowed = self.borrowed.saturating_add(1);
-        self.rebinding = true;
-        self.why = Some(why.into());
-    }
-
-    /// How many screens were read through the CLI without giving the helper up.
-    #[must_use]
-    pub const fn borrowed(&self) -> u32 {
-        self.borrowed
-    }
-
-    /// Whether a dump we did is still expected to be suppressing the helper.
-    ///
-    /// An answer with no application window in it means one of two things: the
-    /// screen is withheld from accessibility services, or the helper has not
-    /// finished rebinding after a dump. The first will never improve and the
-    /// second improves in about 1.5s, so only the second is worth waiting for.
-    #[must_use]
-    pub const fn rebinding(&self) -> bool {
-        self.rebinding
-    }
-
-    /// Note that the helper has answered with a screen, so it is back.
-    pub const fn settled(&mut self) {
-        self.rebinding = false;
-    }
-
-    /// Whether the next helper failure means "still rebinding" rather than
-    /// "gone", and should be waited out instead of ending its use.
-    ///
-    /// True exactly once after a borrow: `uiautomator dump` opens a
-    /// `UiAutomation` connection and Android unbinds every accessibility
-    /// service while one is alive, so the read straight after a dump finds the
-    /// helper mid-rebind. A failure with no dump behind it is a real loss, and
-    /// waiting on it would slow every remaining step.
-    pub const fn forgives_a_failure(&mut self) -> bool {
-        let forgiven = self.rebinding;
-        self.rebinding = false;
-        forgiven
-    }
-
-    /// Give up on the helper for the rest of this run.
-    ///
-    /// Returns whether this call was the one that changed it, so a caller can
-    /// report the switch once rather than on every observation after it.
-    pub fn degrade(&mut self, why: impl Into<Box<str>>) -> bool {
-        if !self.uses_helper {
-            return false;
-        }
-        self.uses_helper = false;
-        self.why = Some(why.into());
-        true
-    }
-}
-
 /// A gesture in the shape the helper's `/action` endpoint expects.
 ///
 /// The shell path costs about 220ms per gesture — each `adb shell` spawns a
@@ -686,69 +538,9 @@ impl Action {
             .unwrap_or(false)
     }
 
-    /// Whether a failure was the helper refusing the token.
-    ///
-    /// The helper keeps one token and the last push wins, so a second tool
-    /// looking at the same device takes the first one's session away. That is
-    /// recoverable by pushing again, and is not the helper being gone —
-    /// treating it as a loss drops a run onto the 2.5s path for nothing.
-    #[must_use]
-    pub fn was_unauthorized(reason: &str) -> bool {
-        reason.contains("401")
-    }
-
     /// The JSON to POST to `/action`.
     #[must_use]
     pub fn body(&self) -> &str {
         &self.body
     }
-}
-
-/// Do something the helper must authorise, pushing this run's token again
-/// once if the helper has stopped accepting it.
-///
-/// The helper keeps one token and the last push wins, so another run or
-/// server using the same device takes this run's session away, and the next
-/// request is refused with a 401. Pushing again wins it back. Reads have done
-/// this all along; gestures did not, and a single refused gesture put the rest
-/// of the run on the shell path.
-///
-/// Once, not in a loop: a token refused straight after it was pushed means
-/// something else is pushing its own just as eagerly, and two programs
-/// trading the session back and forth would both crawl. The reason returned
-/// then says what is going on and how to end it.
-///
-/// # Errors
-/// The reason, ready to record, when the request failed for anything but a
-/// refused token, when no token could be pushed, or when the token was
-/// refused again after pushing.
-pub fn with_session_reclaimed<T, E: core::fmt::Display>(
-    mut attempt: impl FnMut() -> Result<T, E>,
-    mut push: impl FnMut() -> Result<(), E>,
-) -> Result<T, String> {
-    match attempt() {
-        Ok(done) => return Ok(done),
-        Err(error) if !Action::was_unauthorized(&error.to_string()) => {
-            return Err(error.to_string());
-        }
-        Err(_) => {}
-    }
-    if let Err(error) = push() {
-        return Err(format!(
-            "the helper refused this run's token (http 401), and a fresh one could not \
-             be pushed: {error}"
-        ));
-    }
-    attempt().map_err(|error| {
-        let error = error.to_string();
-        if Action::was_unauthorized(&error) {
-            format!(
-                "the helper refused this run's token again straight after it was pushed \
-                 ({error}): another jev-pilot run or MCP server is driving this device and \
-                 pushing its own; stop the other one, then start this run again"
-            )
-        } else {
-            error
-        }
-    })
 }
