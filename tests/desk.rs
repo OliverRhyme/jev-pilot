@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use jev_pilot::desk::{Answer, Desk};
+use jev_pilot::act::Operation;
+use jev_pilot::desk::Desk;
+use jev_pilot::pilot::Resolution;
 
 /// A desk whose file is only ever looked at on purpose.
 ///
@@ -35,15 +37,17 @@ fn a_nudge_makes_the_desk_read_its_file_at_once() {
     });
 
     let began = std::time::Instant::now();
-    let reply = desk
-        .ask(&serde_json::json!({"kind": "which_action"}), "")
-        .expect("an answer");
+    let reply = an_impasse_and_choose(&desk).expect("an answer");
     let took = began.elapsed();
 
-    match reply {
-        Answer::File(value) => assert_eq!(value["operation"], "back"),
-        Answer::Typed(line) => panic!("an empty line is a nudge, not an answer: {line:?}"),
-    }
+    // An empty line taken for an answer would name nothing, and stop the run.
+    assert_eq!(
+        reply,
+        Resolution::Choose {
+            operation: Operation::Back,
+            target: None
+        }
+    );
     assert!(
         took < Duration::from_secs(5),
         "it waited for the next look: {took:?}"
@@ -62,15 +66,16 @@ fn a_typed_answer_still_comes_straight_back() {
     });
 
     let began = std::time::Instant::now();
-    let reply = desk
-        .ask(&serde_json::json!({"kind": "which_action"}), "")
-        .expect("an answer");
+    let reply = an_impasse_and_choose(&desk).expect("an answer");
     let took = began.elapsed();
 
-    match reply {
-        Answer::Typed(line) => assert_eq!(line, "tap 3"),
-        Answer::File(value) => panic!("nothing wrote a file: {value}"),
-    }
+    assert_eq!(
+        reply,
+        Resolution::Choose {
+            operation: Operation::Tap,
+            target: Some(3)
+        }
+    );
     assert!(
         took < Duration::from_secs(5),
         "it waited for the next look: {took:?}"

@@ -111,7 +111,7 @@ impl Desk {
     /// # Errors
     /// Returns `TimedOut` when nobody answered, and any error from writing the
     /// question to the desk or the prompt to the terminal.
-    pub fn ask(&self, question: &serde_json::Value, prompt: &str) -> std::io::Result<Answer> {
+    fn ask(&self, question: &serde_json::Value, prompt: &str) -> std::io::Result<Answer> {
         let ask = self.dir.join(ASK);
         let answer = self.dir.join(ANSWER);
         let _ = std::fs::remove_file(&answer);
@@ -168,7 +168,8 @@ impl Desk {
     /// Put an impasse to whoever is there, and resolve their answer.
     ///
     /// # Errors
-    /// Returns the error from [`Desk::ask`] when nobody answered.
+    /// Returns `TimedOut` when nobody answered, and any error from writing the
+    /// question to the desk or the prompt to the terminal.
     pub fn choose(&self, impasse: &Impasse<'_>) -> Result<Resolution, std::io::Error> {
         let reply = self.ask(
             &serde_json::json!({
@@ -230,7 +231,8 @@ impl Desk {
     /// Ask what belongs in a field.
     ///
     /// # Errors
-    /// Returns the error from [`Desk::ask`] when nobody answered.
+    /// Returns `TimedOut` when nobody answered, and any error from writing the
+    /// question to the desk or the prompt to the terminal.
     pub fn compose(&self, request: &Writing<'_>) -> Result<Box<str>, std::io::Error> {
         // Taken, not read: it answered the one question it came with.
         if let Some(text) = self.given.borrow_mut().take() {
@@ -613,7 +615,7 @@ pub const WAIT_SECONDS: u64 = 300;
 pub const ASKED_AGAIN_AFTER: Duration = Duration::from_millis(20);
 
 /// Which channel an answer came back on.
-pub enum Answer {
+enum Answer {
     /// Typed at a terminal, in the shorthand a person uses.
     Typed(String),
     /// Written to the desk as JSON, by whatever else is answering.
