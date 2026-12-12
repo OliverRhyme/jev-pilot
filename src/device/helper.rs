@@ -3,7 +3,9 @@
 //! `uiautomator dump` spawns a JVM and waits a hardcoded second for the
 //! accessibility event stream to fall quiet, costing about 2.5s per
 //! observation. The helper in `helper/` holds an accessibility session open
-//! and answers in about 50ms over a loopback port.
+//! and answers in about 50ms over a loopback port. Which reader answers a
+//! run's screens, and when the helper is given up, is decided in
+//! `device::link`; this module is the helper's contract and its provisioning.
 //!
 //! # These two cannot be mixed within a run
 //!
