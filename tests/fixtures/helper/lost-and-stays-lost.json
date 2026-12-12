@@ -1,0 +1,5 @@
+[
+  {"include": "lost-mid-run"},
+  {"note": "the next screen does not ask the helper again",
+   "adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}
+]

@@ -78,3 +78,255 @@ fn a_refused_token_on_the_read_after_a_borrow_does_not_end_the_helpers_use() {
     drop(phone);
     conversation.finished();
 }
+
+/// The helper is an optimisation, never a requirement. A device without one
+/// reads screens through the CLI and every other part of a run is unchanged.
+#[test]
+fn a_device_without_a_helper_still_reads_screens() {
+    let conversation = Conversation::load("not-installed");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    assert!(phone.observe().expect("a screen").worth_acting_on());
+    assert!(!phone.reader().uses_helper());
+    assert!(
+        phone
+            .reader()
+            .why()
+            .is_some_and(|why| why.contains("no helper")),
+        "{:?}",
+        phone.reader().why()
+    );
+    drop(phone);
+    conversation.finished();
+}
+
+/// A helper can stop answering mid-run: the service is killed by the ROM, the
+/// phone is unplugged and replugged, someone turns it off in settings. None of
+/// those should end a run that the CLI could finish.
+#[test]
+fn losing_the_helper_mid_run_falls_back_rather_than_failing() {
+    let conversation = Conversation::load("lost-mid-run");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+    assert!(phone.reader().uses_helper());
+
+    assert!(phone.observe().expect("the CLI reads it").worth_acting_on());
+
+    assert!(!phone.reader().uses_helper());
+    assert_eq!(
+        phone.reader().why(),
+        Some("helper stopped answering: Connection refused")
+    );
+    drop(phone);
+    conversation.finished();
+}
+
+/// A helper that fails without a dump having just silenced it is actually
+/// gone, and waiting on it would slow every remaining step: the conversation
+/// goes straight from the failure to the CLI, with no pause between.
+#[test]
+fn a_failure_out_of_nowhere_is_not_forgiven() {
+    let conversation = Conversation::load("lost-mid-run");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    phone.observe().expect("the CLI reads it");
+
+    drop(phone);
+    conversation.finished();
+}
+
+/// Falling back is a one-way door, and deliberately so. `uiautomator dump`
+/// opens a UiAutomation connection, and Android unbinds every accessibility
+/// service while one is alive, so the first CLI read silences the helper.
+/// Going back to it would fail, degrade, and pay both costs on every
+/// observation for the rest of the run.
+#[test]
+fn falling_back_never_reverses() {
+    let conversation = Conversation::load("lost-and-stays-lost");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    phone.observe().expect("the CLI reads it");
+    phone.observe().expect("and the next one");
+
+    assert!(!phone.reader().uses_helper());
+    assert_eq!(
+        phone.reader().why(),
+        Some("helper stopped answering: Connection refused"),
+        "the first cause is what explains the run, not what it led to"
+    );
+    drop(phone);
+    conversation.finished();
+}
+
+/// Some screens are readable through UiAutomation and not through the helper
+/// at all. Measured on a Pixel, on Settings' Internet panel: the helper
+/// reported one window and four nodes, while `uiautomator dump` reported 111,
+/// and the platform's own window list showed the application window present,
+/// focused and active.
+///
+/// Such a screen is read by the privileged reader, which is started the first
+/// time one is needed, and borrowed for that screen alone: which screens are
+/// withheld is a property of the screens, so the helper is kept for the next.
+/// The reason names how many rows the other reader saw, and which reader it
+/// was, because it is the only account of why that step went slow.
+#[test]
+fn borrowing_the_cli_for_one_screen_keeps_the_helper() {
+    let conversation = Conversation::load("privileged-reader");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    let screen = phone.observe().expect("the privileged reader reads it");
+
+    let rows = screen.refs().count();
+    assert!(rows > 0);
+    assert!(
+        phone.reader().uses_helper(),
+        "still the helper for the next screen"
+    );
+    assert_eq!(phone.reader().borrowed(), 1);
+    let why = phone.reader().why().expect("a reason");
+    assert!(why.contains(&format!("read {rows} from")), "{why}");
+    assert!(
+        why.contains("privileged reader"),
+        "it must say which one saw them: {why}"
+    );
+    drop(phone);
+    conversation.finished();
+}
+
+/// Ending the privileged reader is ordered: the `am instrument -w` client is
+/// ended first, given time to unregister its UiAutomation, and only then is the
+/// package stopped. Force-stopping first leaves the registration behind, and
+/// the device then has no working accessibility at all until the framework
+/// restarts. The conversation's last three turns are that order.
+#[test]
+fn the_privileged_reader_is_ended_before_its_package_is_stopped() {
+    let conversation = Conversation::load("privileged-reader");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+    phone.observe().expect("the privileged reader reads it");
+
+    drop(phone);
+
+    conversation.finished();
+}
+
+/// A screen that neither reader can see is genuinely empty — mid-transition,
+/// or a video filling the display — and is no fault of the helper's: nothing
+/// is borrowed, and the helper is kept.
+#[test]
+fn a_screen_neither_reader_can_see_is_not_the_helpers_fault() {
+    let conversation = Conversation::load("neither-sees");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    let screen = phone.observe().expect("an empty screen is still a screen");
+
+    assert!(!screen.worth_acting_on());
+    assert!(phone.reader().uses_helper());
+    assert_eq!(phone.reader().borrowed(), 0);
+    drop(phone);
+    conversation.finished();
+}
+
+/// Reading through the CLI opens a UiAutomation connection, and Android
+/// unbinds every accessibility service while one is alive. So the read right
+/// after a borrow finds the helper still rebinding, and that one failure means
+/// "not yet", not "gone" — but only once.
+#[test]
+fn the_read_after_a_borrow_forgives_one_helper_failure() {
+    let conversation = Conversation::load("read-after-borrow-forgiven");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+    phone.observe().expect("the borrowed screen");
+
+    phone.observe().expect("the helper, after waiting it out");
+    assert!(phone.reader().uses_helper(), "{:?}", phone.reader().why());
+
+    phone.observe().expect("the CLI, without waiting");
+    assert!(!phone.reader().uses_helper());
+    drop(phone);
+    conversation.finished();
+}
+
+/// One withheld screen read through the CLI, as the turns a run makes for it.
+///
+/// After a borrow the helper is expected to be rebinding, so the same answer
+/// with no application window is read again with a growing backoff before the
+/// CLI is asked; without one, it is the CLI straight away.
+fn withheld_screen(after_a_borrow: bool) -> String {
+    let read = r#"{"ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "body_file": "helper/withheld.xml"}"#;
+    let mut turns = vec![read.to_owned()];
+    if after_a_borrow {
+        for backoff in [150, 300, 450] {
+            turns.push(format!(r#"{{"pause": {backoff}}}"#));
+            turns.push(read.to_owned());
+        }
+    }
+    turns.push(
+        r#"{"hold": "shell am instrument -w dev.jevpilot.reader/dev.jevpilot.reader.PilotInstrumentation", "fail": "not installed"}"#
+            .to_owned(),
+    );
+    turns.push(
+        r#"{"adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}"#
+            .to_owned(),
+    );
+    turns.join(",\n")
+}
+
+fn withheld_screens(count: usize) -> Conversation {
+    let screens: Vec<String> = (0..count).map(|n| withheld_screen(n > 0)).collect();
+    Conversation::parse(
+        "withheld screens",
+        &format!(r#"[{{"include": "attach"}}, {}]"#, screens.join(",\n")),
+    )
+}
+
+/// "No application window" means two things that want opposite treatment: a
+/// screen withheld from accessibility services, which will never improve, and
+/// a helper still rebinding after a dump we ourselves did, which improves in
+/// about 1.5s. Only the second deserves patience: the first withheld screen
+/// goes to the CLI at once, the one after a borrow is waited on first.
+#[test]
+fn the_helper_is_given_time_after_a_borrow_and_not_otherwise() {
+    let conversation = withheld_screens(2);
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    phone.observe().expect("the first withheld screen");
+    phone.observe().expect("the second");
+
+    drop(phone);
+    conversation.finished();
+}
+
+/// Borrowing repeatedly is still not giving up: a run that visits the same
+/// withheld screen ten times pays for those ten screens and no others.
+#[test]
+fn many_borrows_still_do_not_end_the_helpers_use() {
+    let conversation = withheld_screens(10);
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    for _ in 0..10 {
+        phone.observe().expect("a withheld screen");
+    }
+
+    assert!(phone.reader().uses_helper());
+    assert_eq!(phone.reader().borrowed(), 10);
+    drop(phone);
+    conversation.finished();
+}
