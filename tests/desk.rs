@@ -132,7 +132,7 @@ fn the_question_marks_the_rows_that_are_covered() {
 fn words_given_with_an_answer_are_the_words_typed() {
     let (done, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        use jev_pilot::device::{Command, Device};
+        use jev_pilot::device::{Command, Device, Performed};
         use jev_pilot::pilot::{Impasse, Judge, Pilot, Writing};
         use jev_pilot::platform::Android;
         use jev_pilot::snapshot::{Bounds, Element, Snapshot};
@@ -156,9 +156,9 @@ fn words_given_with_an_answer_are_the_words_typed() {
                 }])
                 .expect("a screen"))
             }
-            fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+            fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
                 self.0.push(command.clone());
-                Ok(())
+                Ok(Performed::Done)
             }
         }
         struct Unsure(std::cell::Cell<bool>);
@@ -349,7 +349,7 @@ fn a_phones_question_says_nothing_of_tabs_or_addresses() {
 #[test]
 fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     use jev_pilot::act::{DialogReply, Operation};
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Pilot, Writing};
     use jev_pilot::platform::{HierarchyError, Platform};
     use jev_pilot::snapshot::{Bounds, Dialog, DialogKind, Element, Snapshot};
@@ -404,9 +404,9 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
                 snapshot.with_keyboard_open(true)
             })
         }
-        fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+        fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
             self.0.push(command.clone());
-            Ok(())
+            Ok(Performed::Done)
         }
     }
     struct Accepts(std::cell::Cell<bool>);

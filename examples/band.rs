@@ -127,8 +127,11 @@ fn first_request(
             self.browser.parse_hierarchy(self.raw)
         }
 
-        fn perform(&mut self, _: &jev_pilot::device::Command) -> Result<(), Self::Error> {
-            Ok(())
+        fn perform(
+            &mut self,
+            _: &jev_pilot::device::Command,
+        ) -> Result<jev_pilot::device::Performed, Self::Error> {
+            Ok(jev_pilot::device::Performed::Done)
         }
     }
 

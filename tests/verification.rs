@@ -1,7 +1,7 @@
 //! Checking that what was reached is what was asked for.
 
 use jev_pilot::act::Outcome;
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Criterion;
 use jev_pilot::pilot::{Ending, Judge, Pilot};
 use jev_pilot::platform::{Android, Platform};
@@ -22,9 +22,9 @@ impl Device for Fake {
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android.parse_hierarchy(SETTINGS).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -160,8 +160,8 @@ fn a_verdict_on_an_empty_screen_is_not_accepted() {
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             Ok(Snapshot::new(Vec::new()).expect("an empty screen"))
         }
-        fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-            Ok(())
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
         }
     }
 

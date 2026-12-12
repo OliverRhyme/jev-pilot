@@ -227,11 +227,13 @@ pub trait Device {
     /// hierarchy cannot be read.
     fn observe(&mut self) -> Result<Snapshot, Self::Error>;
 
-    /// Carry out one command.
+    /// Carry out one command, and say what came of it.
     ///
     /// # Errors
     /// Returns [`Self::Error`] when the device rejects or fails the command.
-    fn perform(&mut self, command: &Command) -> Result<(), Self::Error>;
+    /// A command the device refused at the moment of making it is not an
+    /// error but [`Performed::Refused`]: the run goes on from it.
+    fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error>;
 
     /// Which application draws the home screen, when the device can say.
     ///

@@ -1,7 +1,7 @@
 //! Telling "wrong screen" from "on the way there".
 
 use jev_pilot::act::{Catalog, Outcome};
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Progress;
 use jev_pilot::pilot::{Ending, Judge, Pilot, StepReport};
 use jev_pilot::platform::{Android, Platform};
@@ -22,9 +22,9 @@ impl Device for Fake {
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android.parse_hierarchy(SETTINGS).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -157,8 +157,8 @@ impl Device for PinPad {
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 

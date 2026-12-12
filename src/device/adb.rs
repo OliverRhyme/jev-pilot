@@ -925,7 +925,7 @@ impl<H: Host> super::Device for AdbDevice<H> {
             .clone()
     }
 
-    fn perform(&mut self, command: &super::Command) -> Result<(), Self::Error> {
+    fn perform(&mut self, command: &super::Command) -> Result<super::Performed, Self::Error> {
         // Text goes to whatever holds focus, and a field that has not been
         // tapped holds none. Measured on a Flutter form: setting the text with
         // nothing focused left the field empty; tapping it first and then
@@ -949,7 +949,7 @@ impl<H: Host> super::Device for AdbDevice<H> {
         if self.link.standing().uses_helper() {
             let size = self.size()?;
             if self.link.act(&self.host, &self.adb, command, size) == Delivered::Done {
-                return Ok(());
+                return Ok(super::Performed::Done);
             }
         }
 
@@ -985,7 +985,7 @@ impl<H: Host> super::Device for AdbDevice<H> {
             // outlast a transition the model judged worth waiting out.
             super::Command::Settle => {
                 self.host.pause(Duration::from_millis(Self::SETTLE_MS));
-                return Ok(());
+                return Ok(super::Performed::Done);
             }
             // Android offers no force-touch preview, and the platform does not
             // list Peek among its operations, so this cannot be reached by a
@@ -1015,6 +1015,6 @@ impl<H: Host> super::Device for AdbDevice<H> {
                 return Err(AdbError::Unsupported { gesture: "dialog" });
             }
         };
-        self.host.adb(&args).map(|_| ())
+        self.host.adb(&args).map(|_| super::Performed::Done)
     }
 }

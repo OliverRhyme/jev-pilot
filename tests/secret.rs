@@ -2,7 +2,7 @@
 //! nobody driving it ever sees.
 
 use jev_pilot::act::Indecision;
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::pilot::{Ending, Impasse, Judge, Pilot, Resolution, StepReport, Writing};
 use jev_pilot::platform::Android;
 use jev_pilot::secret::{
@@ -335,7 +335,7 @@ impl Device for Login {
         .expect("a screen")
         .with_protected(self.protected.clone()))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Broke> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Broke> {
         if let Command::TypeText { text, .. } = command {
             if self.breaks {
                 return Err(Broke(text.to_string()));
@@ -343,7 +343,7 @@ impl Device for Login {
             self.typed.push(text.to_string());
             self.outcome = Some(format!("the field now holds \u{201c}{text}\u{201d}").into());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
     fn outcome(&mut self) -> Option<Box<str>> {
         self.outcome.take()
@@ -574,11 +574,11 @@ impl Device for Dotted {
         .expect("a screen")
         .with_protected(vec![true, false]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::TypeText { .. }) {
             self.typed += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -660,12 +660,12 @@ impl Device for Pad {
         });
         Ok(Snapshot::new(rows).expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if let Command::Tap(at) = command {
             let row = usize::try_from(at.y / 100).expect("on the pad");
             self.pressed.push(PAD[row].to_owned());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -869,11 +869,11 @@ impl Device for CodeForm {
         );
         Ok(Android.parse_hierarchy(&xml).expect("parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if let Command::TypeText { text, .. } = command {
             self.typed.push(text.to_string());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 

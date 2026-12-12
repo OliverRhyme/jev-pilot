@@ -8,7 +8,7 @@
 
 use crate::act::{DialogReply, SystemAct};
 use crate::browser::engine::{BrowserCommand, BrowserEngine, DialogAnswer};
-use crate::device::{Command, Device};
+use crate::device::{Command, Device, Performed};
 use crate::platform::browser::Browser;
 use crate::snapshot::Snapshot;
 
@@ -130,12 +130,22 @@ where
         Ok(self.platform.snapshot_from(&read).quiet_for(quiet))
     }
 
-    fn perform(&mut self, command: &Command) -> Result<(), Self::Error> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
         let browser = browser_command(command)
             .ok_or_else(|| BrowserDeviceError::Unsupported(command.clone()))?;
         self.engine
             .perform(&browser)
-            .map_err(BrowserDeviceError::Engine)
+            .map_err(BrowserDeviceError::Engine)?;
+        // The engine's two answers hold only until its next command, so they
+        // are read here, together, straight after it. A refusal wins over
+        // whatever the page did while settling: the tap was never made, and
+        // the pilot will try it again.
+        let said = self.engine.outcome().map(Box::<str>::from);
+        Ok(if self.engine.refused() {
+            Performed::Refused(said.unwrap_or_else(|| "the command was not made".into()))
+        } else {
+            said.map_or(Performed::Done, Performed::Said)
+        })
     }
 
     fn outcome(&mut self) -> Option<Box<str>> {

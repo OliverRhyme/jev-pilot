@@ -451,7 +451,7 @@ fn the_usual_places_prefer_chrome_for_testing_and_chromium() {
 use jev_pilot::act::{DialogReply, Direction, SystemAct};
 use jev_pilot::browser::device::{BrowserDevice, browser_command};
 use jev_pilot::browser::engine::{BrowserCommand, BrowserEngine, DialogAnswer};
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::platform::page::{PageBox, PageNode, PageRead, Viewport};
 use jev_pilot::snapshot::{NodeKey, Point};
 
@@ -544,6 +544,7 @@ struct FakeEngine {
     read: Option<PageRead>,
     performed: Vec<BrowserCommand>,
     outcome: Option<&'static str>,
+    refused: bool,
 }
 
 #[derive(Debug)]
@@ -571,6 +572,10 @@ impl BrowserEngine for FakeEngine {
 
     fn outcome(&self) -> Option<&str> {
         self.outcome
+    }
+
+    fn refused(&self) -> bool {
+        self.refused
     }
 
     fn quiet_for_ms(&self) -> Option<u64> {
@@ -647,7 +652,7 @@ fn performing_hands_the_engine_its_command_and_passes_its_outcome_on() {
         ..FakeEngine::default()
     });
 
-    device
+    let performed = device
         .perform(&Command::Navigate("https://shop.example.test/".into()))
         .expect("performs");
 
@@ -658,9 +663,40 @@ fn performing_hands_the_engine_its_command_and_passes_its_outcome_on() {
         )]
     );
     assert_eq!(
-        device.outcome().as_deref(),
-        Some("navigated to https://shop.example.test")
+        performed,
+        Performed::Said("navigated to https://shop.example.test".into())
     );
+}
+
+/// The pilot acts on a refusal by trying again, so the judge hears the
+/// refusal too, whatever the page went on to do while it settled.
+#[test]
+fn a_refused_tap_is_reported_as_refused_whatever_else_the_page_did() {
+    let mut device = BrowserDevice::new(FakeEngine {
+        outcome: Some("the tap was not made: the row is covered"),
+        refused: true,
+        ..FakeEngine::default()
+    });
+
+    let performed = device
+        .perform(&Command::Navigate("https://shop.example.test/".into()))
+        .expect("a refusal is not an error");
+
+    assert_eq!(
+        performed,
+        Performed::Refused("the tap was not made: the row is covered".into())
+    );
+}
+
+#[test]
+fn a_command_the_engine_has_nothing_to_say_about_is_done() {
+    let mut device = BrowserDevice::new(FakeEngine::default());
+
+    let performed = device
+        .perform(&Command::Navigate("https://shop.example.test/".into()))
+        .expect("performs");
+
+    assert_eq!(performed, Performed::Done);
 }
 
 #[test]
@@ -1296,7 +1332,7 @@ fn a_session_passes_on_what_a_command_did_and_that_it_was_refused() {
         .drive(&target, Browser::default())
         .expect("drives");
 
-    session
+    let performed = session
         .perform(&Command::Fill {
             at: Point { x: 1, y: 1 },
             node: NodeKey::new("not a key this browser gave"),
@@ -1304,10 +1340,9 @@ fn a_session_passes_on_what_a_command_did_and_that_it_was_refused() {
         })
         .expect("a refusal is not an error");
 
-    assert!(session.refused());
     assert_eq!(
-        session.outcome().as_deref(),
-        Some("the tap was not made: the row is not one this browser read")
+        performed,
+        Performed::Refused("the tap was not made: the row is not one this browser read".into())
     );
 }
 

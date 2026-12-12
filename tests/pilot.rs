@@ -1,7 +1,7 @@
 //! The loop: observe, judge, act, repeat.
 
 use jev_pilot::act::{Direction, Indecision, Outcome};
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Confidence;
 use jev_pilot::pilot::{Ending, Judge, Pilot};
 use jev_pilot::platform::{Android, Platform};
@@ -34,9 +34,9 @@ impl Device for Fake {
         }
         Ok(screen)
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -350,9 +350,9 @@ impl Device for Wandered {
         };
         Ok(Android.parse_hierarchy(raw).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -441,9 +441,9 @@ impl Device for Arrived {
         };
         Ok(Android.parse_hierarchy(raw).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
     fn home_screen_app(&mut self) -> Option<Box<str>> {
         Some("com.google.android.apps.nexuslauncher".into())
@@ -544,8 +544,8 @@ impl Device for PinPad {
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -638,13 +638,13 @@ impl Device for Oscillating {
             screen_of(&["Go Back"])
         })
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         // Waiting is not one of the two screens taking turns, and the loop
         // waits of its own accord.
         if !matches!(command, Command::Settle) {
             self.acts += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -671,9 +671,9 @@ impl Device for HalfBuilt {
             screen_of(&["Go Back", "Continue"])
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.acted = true;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -750,9 +750,9 @@ impl Device for Validating {
         let amount = format!("{}.0{}", 50, self.acts);
         Ok(screen_of(&["Go Back", &amount, "Continue"]))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.acts += 1;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -791,8 +791,8 @@ impl Device for HalfFilled {
             .parse_hierarchy(include_str!("fixtures/disabled-continue.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -844,9 +844,9 @@ impl Device for Keypad {
         let counted = format!("{} of 3 entered", self.pressed);
         Ok(screen_of(&["one", "two", "three", &counted]))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.pressed += 1;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -905,9 +905,9 @@ impl Device for Bouncing {
             screen_of(&["Go Back", "Continue"])
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.since_acting = 0;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -966,8 +966,8 @@ impl Device for SlowToDraw {
             _ => screen_of(&["Go Back", "Continue"]).in_app(Some("com.example.wallet".into())),
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
     fn home_screen_app(&mut self) -> Option<Box<str>> {
         Some("com.example.launcher".into())
@@ -1019,9 +1019,9 @@ impl Device for Quietening {
         };
         Ok(screen_of(rows).quiet_for(Some(400)))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.acted = true;
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1153,9 +1153,9 @@ impl Device for Closing {
         self.reads += 1;
         Ok(screen_of(&["Go Back", "Continue"]).with_keyboard_open(self.reads == 1))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1257,9 +1257,9 @@ impl Device for Unfurling {
             screen_of(&["Dismiss", "Current account", "Savings account"])
         })
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1375,9 +1375,9 @@ impl Device for Slow {
             screen_of(&["Go Back", "Continue"]).quiet_for(Some(5_000))
         })
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
         self.since_action = Some(0);
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1424,11 +1424,11 @@ impl Device for DigitPad {
             "Go Back", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "DEL", &count,
         ]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.entered += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1547,11 +1547,11 @@ impl Device for Reformatting {
         ])
         .expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.taps += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1687,11 +1687,11 @@ impl Device for ResetLogin {
         ])
         .expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if let Command::TypeText { text, .. } = command {
             self.typed.push(text.to_string());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -1762,7 +1762,7 @@ impl Device for ProtectedLogin {
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(self.0.observe()?.with_protected(vec![true, false]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.0.perform(command)
     }
 }
@@ -1806,8 +1806,8 @@ impl Device for LoggingIn {
         Ok(screen_of(&["Forgot your password?"])
             .offering_but_refusing(vec!["Logging in...".into()]))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -1888,7 +1888,7 @@ fn a_run_whose_last_step_did_not_reach_the_goal_runs_out() {
 mod browser {
     use super::{Recording, Scripted, answer};
     use jev_pilot::act::{DialogReply, Operation, Outcome};
-    use jev_pilot::device::{Command, Device};
+    use jev_pilot::device::{Command, Device, Performed};
     use jev_pilot::pilot::{Ending, Pilot, Writing};
     use jev_pilot::platform::{HierarchyError, Platform};
     use jev_pilot::snapshot::{
@@ -1974,9 +1974,9 @@ mod browser {
             );
             Ok(again)
         }
-        fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+        fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
             self.performed.push(command.clone());
-            Ok(())
+            Ok(Performed::Done)
         }
         fn outcome(&mut self) -> Option<Box<str>> {
             let index = self.performed.len().checked_sub(1)?;
@@ -2193,11 +2193,11 @@ mod browser {
                         .at_url(shown.url().map(Box::from)),
                 )
             }
-            fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+            fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
                 if matches!(command, Command::Tap(_)) {
                     self.taps += 1;
                 }
-                Ok(())
+                Ok(Performed::Done)
             }
         }
         let screens = [
@@ -2283,11 +2283,11 @@ impl Device for Fetching {
             None => screen_of(&["Code", "Issues"]).quiet_for(Some(5_000)),
         })
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) && self.tapped.is_none() {
             self.tapped = Some(std::time::Instant::now());
         }
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -2342,11 +2342,11 @@ impl Device for RefusesFirstTap {
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(screen_of(&["Unstar", "1 star"]))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Tap(_)) {
             self.taps += 1;
         }
-        Ok(())
+        Ok(Performed::Done)
     }
     fn refused(&mut self) -> bool {
         self.taps == 1

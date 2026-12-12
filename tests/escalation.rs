@@ -1,7 +1,7 @@
 //! What happens when Jev was not sure enough to act.
 
 use jev_pilot::act::{Act, Operation};
-use jev_pilot::device::{Command, Device};
+use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Confidence;
 use jev_pilot::pilot::{Ending, Halt, Impasse, Judge, Pilot, Resolution};
 use jev_pilot::platform::{Android, Platform};
@@ -22,9 +22,9 @@ impl Device for Fake {
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android.parse_hierarchy(SETTINGS).expect("fixture parses"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -283,8 +283,8 @@ fn a_covered_row_is_an_impasse_rather_than_a_failure() {
             // The first row is entirely beneath the second.
             Ok(Snapshot::new(vec![at(50, 60), at(0, 200)]).expect("a screen"))
         }
-        fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-            Ok(())
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
         }
     }
 
@@ -338,8 +338,8 @@ impl Device for PinPad {
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -379,8 +379,8 @@ impl Device for Typing {
             .parse_hierarchy(include_str!("fixtures/flutter-form.xml"))
             .expect("fixture parses"))
     }
-    fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-        Ok(())
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
     }
 }
 
@@ -467,12 +467,12 @@ impl Device for BelowTheFold {
         ])
         .expect("a screen"))
     }
-    fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
         if matches!(command, Command::Scroll(_)) {
             self.scrolled = true;
         }
         self.performed.push(command.clone());
-        Ok(())
+        Ok(Performed::Done)
     }
 }
 
@@ -599,8 +599,8 @@ fn a_covered_row_a_scroll_does_not_move_is_asked_about() {
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             BelowTheFold::default().observe()
         }
-        fn perform(&mut self, _command: &Command) -> Result<(), Infallible> {
-            Ok(())
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
         }
     }
     let asked = std::cell::Cell::new(false);
@@ -785,7 +785,7 @@ fn a_run_getting_nowhere_asks_before_it_ends() {
 
 /// A browser-shaped page with two other tabs, for the tests below.
 mod web {
-    use super::{Command, Device, Infallible, Operation, Platform, Snapshot};
+    use super::{Command, Device, Infallible, Operation, Performed, Platform, Snapshot};
     use jev_pilot::platform::HierarchyError;
     use jev_pilot::snapshot::{Bounds, Element, Tab, TabKey};
 
@@ -841,9 +841,9 @@ mod web {
                 .with_tabs(tabs)
                 .with_keyboard_open(self.0.len() % 2 == 1))
         }
-        fn perform(&mut self, command: &Command) -> Result<(), Infallible> {
+        fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
             self.0.push(command.clone());
-            Ok(())
+            Ok(Performed::Done)
         }
     }
 }
