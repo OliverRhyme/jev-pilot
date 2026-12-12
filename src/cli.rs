@@ -511,6 +511,11 @@ pub enum CliError {
     UnknownFlag(String),
     /// A flag that needs a value did not get one.
     MissingValue(&'static str),
+    /// A browser endpoint that is not a plain websocket on this machine.
+    ///
+    /// Apart from [`CliError::BadValue`] so the refusal can say what would be
+    /// accepted: the rule is not one a caller guesses from the value alone.
+    ForeignEndpoint(String),
     /// A value that is not what that flag accepts.
     BadValue {
         /// The flag.
@@ -574,6 +579,11 @@ impl core::fmt::Display for CliError {
             Self::UnknownFlag(flag) => write!(f, "unknown option {flag}"),
             Self::MissingValue(flag) => write!(f, "{flag} needs a value"),
             Self::BadValue { flag, got } => write!(f, "{flag} cannot be {got:?}"),
+            Self::ForeignEndpoint(got) => write!(
+                f,
+                "--endpoint must be a ws:// address on this machine (127.0.0.1, localhost or \
+                 [::1]), not {got:?}"
+            ),
             Self::NoGoal => f.write_str("no goal given: say what you want done, in quotes"),
             Self::Conflict {
                 flag,
@@ -1094,10 +1104,7 @@ impl BrowserFlags {
             "--endpoint" => {
                 let got = value(args, "--endpoint")?;
                 if !is_local_endpoint(&got) {
-                    return Err(CliError::BadValue {
-                        flag: "--endpoint",
-                        got,
-                    });
+                    return Err(CliError::ForeignEndpoint(got));
                 }
                 self.endpoint = Some(got);
             }

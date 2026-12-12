@@ -584,7 +584,7 @@ fn bad_browser_values_are_refused() {
         assert!(
             matches!(
                 parse(words.iter().map(|w| (*w).to_owned())),
-                Err(CliError::BadValue { .. })
+                Err(CliError::BadValue { .. } | CliError::ForeignEndpoint(_))
             ),
             "{words:?} is refused"
         );
@@ -633,10 +633,7 @@ fn an_endpoint_must_be_a_local_websocket() {
                     ]
                     .map(str::to_owned)
                 ),
-                Err(CliError::BadValue {
-                    flag: "--endpoint",
-                    ..
-                })
+                Err(CliError::ForeignEndpoint(_))
             ),
             "{endpoint} is refused"
         );

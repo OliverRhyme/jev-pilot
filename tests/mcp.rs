@@ -706,6 +706,9 @@ fn a_browser_endpoint_must_be_local() {
     )
     .expect_err("refused");
     assert!(refused.contains("endpoint"), "{refused}");
+    // Says what would be accepted, not only what was not.
+    assert!(refused.contains("127.0.0.1"), "{refused}");
+    assert!(refused.contains("localhost"), "{refused}");
     assert!(
         invocation(
             "observe",
