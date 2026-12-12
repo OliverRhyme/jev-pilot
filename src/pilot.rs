@@ -1055,18 +1055,19 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     }
 
     /// Tell the observer, if there is one, what this step saw and did.
-    fn report(
-        &mut self,
-        index: u32,
-        snapshot: &Snapshot,
-        answers: &StepAnswers,
-        chosen: Option<&Act>,
-        went: Went,
-        spent: Spent,
-    ) {
+    ///
+    /// `acted` is whether the chosen act was carried out, rather than waited
+    /// out, refused by the device, or never reached.
+    fn report(&mut self, told: &Told<'_>, timing: &Timing, chosen: Option<&Act>, acted: bool) {
         let Some(observer) = self.observer.as_mut() else {
             return;
         };
+        let Told {
+            index,
+            snapshot,
+            answers,
+            repeating,
+        } = *told;
         observer(&StepReport {
             index,
             rows: snapshot
@@ -1075,7 +1076,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .collect(),
             says: snapshot.notices().map(ToOwned::to_owned).collect(),
             unavailable: snapshot.unavailable().map(ToOwned::to_owned).collect(),
-            repeating: went.repeating,
+            repeating,
             app: snapshot.app(),
             url: snapshot.url(),
             chosen,
@@ -1085,12 +1086,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             goal_met: answers.goal_met.progress(),
             is_error_screen: answers.is_error_screen.noul,
             outcome: self.outcome.as_deref().map(ToOwned::to_owned),
-            acted: went.acted,
-            read_ms: spent.read_ms,
-            step_ms: spent.step_ms,
-            waited_ms: spent.waited_ms,
-            judged_ms: spent.judged_ms,
-            settled_ms: spent.settled_ms,
+            acted,
+            read_ms: timing.read_ms,
+            step_ms: elapsed_ms(timing.began),
+            waited_ms: timing.waited_ms,
+            judged_ms: timing.judged_ms,
+            settled_ms: timing.settled_ms,
         });
     }
 
@@ -1473,13 +1474,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         // reads the same as getting nowhere.
         for index in 1..=self.limit.saturating_add(1) {
             let last_look = index > self.limit;
-            let began = std::time::Instant::now();
-            // Time this step spent on somebody else, accumulated as it is
-            // asked for.
-            let waited = std::cell::Cell::new(0_u64);
-            // Filled in as the step goes: zero until the act, since a step
-            // that touches nothing settles nothing.
-            let mut settled_ms = 0_u64;
+            let mut timing = Timing::starting();
             // Whether the device refused this step's command, so it was never
             // made and the step is recorded as not having acted.
             let mut refused = false;
@@ -1502,7 +1497,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     .map_err(RunError::Device)?;
                 snapshot = self.device.observe().map_err(RunError::Device)?;
             }
-            let read_ms = elapsed_ms(began);
+            timing.read_ms = elapsed_ms(timing.began);
             if origin.is_none()
                 && let Some(app) = snapshot.app()
                 && launcher.as_deref() != Some(app)
@@ -1634,8 +1629,14 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     &questions,
                 )
                 .map_err(RunError::Judge);
-            let judged_ms = elapsed_ms(judging);
+            timing.judged_ms = elapsed_ms(judging);
             let answers = answers?;
+            let told = Told {
+                index,
+                snapshot: &snapshot,
+                answers: &answers,
+                repeating: repeated,
+            };
 
             // Two screens can take turns for ever, each changing into the
             // other, so nothing looks like standing still: the guard against
@@ -1681,23 +1682,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             }
 
             if answers.is_error_screen.noul > self.certainty {
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    None,
-                    Went {
-                        repeating: repeated,
-                        acted: false,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, None, false);
                 return Ok(Ending::ErrorScreen);
             }
             // A screen with nothing on it is not evidence. Mid-transition the
@@ -1719,43 +1704,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 ));
                 // Reported like any other step, so the transcript has every
                 // step's number and shows why the run carried on.
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    None,
-                    Went {
-                        repeating: repeated,
-                        acted: false,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, None, false);
                 continue;
             }
             if !blind && reached == Progress::Achieved {
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    None,
-                    Went {
-                        repeating: repeated,
-                        acted: false,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, None, false);
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
             // An acceptance criterion is the caller's own definition of done,
@@ -1786,23 +1739,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 && (self.plan.is_empty() || self.acted > 0)
                 && answers.unmet(&self.criteria, self.certainty).is_none()
             {
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    None,
-                    Went {
-                        repeating: repeated,
-                        acted: false,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, None, false);
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
 
@@ -1815,23 +1752,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         && self
                             .refuse_verdict(Outcome::Achieved, blind, &answers)
                             .is_none();
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    None,
-                    Went {
-                        repeating: repeated,
-                        acted: false,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, None, false);
                 return Ok(if achieved {
                     Ending::Finished(Outcome::Achieved)
                 } else {
@@ -1862,23 +1783,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     "{} — the screen changed after a wait",
                     last_did.as_deref().unwrap_or("Acted")
                 ));
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    Some(&Act::Wait),
-                    Went {
-                        repeating: repeated,
-                        acted: false,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, Some(&Act::Wait), false);
                 continue;
             }
             let decision = match decided {
@@ -1895,23 +1800,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         "Waited: the screen had only just changed, and was looked at again"
                             .to_owned(),
                     );
-                    self.report(
-                        index,
-                        &snapshot,
-                        &answers,
-                        Some(&Act::Wait),
-                        Went {
-                            repeating: repeated,
-                            acted: false,
-                        },
-                        Spent {
-                            read_ms,
-                            step_ms: elapsed_ms(began),
-                            waited_ms: waited.get(),
-                            judged_ms,
-                            settled_ms,
-                        },
-                    );
+                    self.report(&told, &timing, Some(&Act::Wait), false);
                     continue;
                 }
                 // Unsure, with exactly one empty field it has the words for:
@@ -1932,27 +1821,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     };
                     let asking = std::time::Instant::now();
                     let answered = self.consult(&taken, &because);
-                    waited.set(waited.get().saturating_add(elapsed_ms(asking)));
+                    timing.waited_since(asking);
                     if let Some(decision) = answered? {
                         decision
                     } else {
-                        self.report(
-                            index,
-                            &snapshot,
-                            &answers,
-                            None,
-                            Went {
-                                repeating: repeated,
-                                acted: false,
-                            },
-                            Spent {
-                                read_ms,
-                                step_ms: elapsed_ms(began),
-                                waited_ms: waited.get(),
-                                judged_ms,
-                                settled_ms,
-                            },
-                        );
+                        self.report(&told, &timing, None, false);
                         return Ok(Ending::Uncertain { because });
                     }
                 }
@@ -1981,7 +1854,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             previous: previous.as_deref(),
                         })
                         .map_err(RunError::Composition);
-                    waited.set(waited.get().saturating_add(elapsed_ms(asking)));
+                    timing.waited_since(asking);
                     let text = text?;
                     // A password once landed in a "First name" field. A
                     // secret goes only where the screen says a password, a
@@ -2005,27 +1878,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             };
                             let asking = std::time::Instant::now();
                             let answered = self.consult(&taken, &because);
-                            waited.set(waited.get().saturating_add(elapsed_ms(asking)));
+                            timing.waited_since(asking);
                             if let Some(Decision::Ready(act)) = answered? {
                                 act
                             } else {
-                                self.report(
-                                    index,
-                                    &snapshot,
-                                    &answers,
-                                    None,
-                                    Went {
-                                        repeating: repeated,
-                                        acted: false,
-                                    },
-                                    Spent {
-                                        read_ms,
-                                        step_ms: elapsed_ms(began),
-                                        waited_ms: waited.get(),
-                                        judged_ms,
-                                        settled_ms,
-                                    },
-                                );
+                                self.report(&told, &timing, None, false);
                                 return Ok(Ending::Uncertain { because });
                             }
                         }
@@ -2058,27 +1915,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             previous: previous.as_deref(),
                         })
                         .map_err(RunError::Composition);
-                    waited.set(waited.get().saturating_add(elapsed_ms(asking)));
+                    timing.waited_since(asking);
                     let words = words?;
                     // A page's prompt is never a password field.
                     if let Some(name) = crate::secret::reference(&words) {
-                        self.report(
-                            index,
-                            &snapshot,
-                            &answers,
-                            None,
-                            Went {
-                                repeating: repeated,
-                                acted: false,
-                            },
-                            Spent {
-                                read_ms,
-                                step_ms: elapsed_ms(began),
-                                waited_ms: waited.get(),
-                                judged_ms,
-                                settled_ms,
-                            },
-                        );
+                        self.report(&told, &timing, None, false);
                         return Ok(Ending::Uncertain {
                             because: Indecision::NotASecretField {
                                 reference: name.shown().into(),
@@ -2098,23 +1939,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 // Reported here rather than with the acting steps below: a
                 // verdict touches nothing, so there is no settle to wait for
                 // and nothing to be learned by reporting it later.
-                self.report(
-                    index,
-                    &snapshot,
-                    &answers,
-                    Some(&act),
-                    Went {
-                        repeating: repeated,
-                        acted: true,
-                    },
-                    Spent {
-                        read_ms,
-                        step_ms: elapsed_ms(began),
-                        waited_ms: waited.get(),
-                        judged_ms,
-                        settled_ms,
-                    },
-                );
+                self.report(&told, &timing, Some(&act), true);
                 match self.refuse_verdict(outcome, blind, &answers) {
                     Some(reason) => {
                         previous = Some(reason);
@@ -2213,7 +2038,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         self.device
                             .perform(&Command::Settle)
                             .map_err(RunError::Device)?;
-                        settled_ms = elapsed_ms(acting);
+                        timing.settled_ms = elapsed_ms(acting);
                         // Waiting is not an action that achieved nothing, so
                         // it does not count towards getting nowhere. A keypad
                         // whose counter lags a tap looks unchanged for a
@@ -2230,23 +2055,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                              doing it again",
                             previous.as_deref().unwrap_or("Acted")
                         ));
-                        self.report(
-                            index,
-                            &snapshot,
-                            &answers,
-                            Some(&act),
-                            Went {
-                                repeating: repeated,
-                                acted: false,
-                            },
-                            Spent {
-                                read_ms,
-                                step_ms: elapsed_ms(began),
-                                waited_ms: waited.get(),
-                                judged_ms,
-                                settled_ms,
-                            },
-                        );
+                        self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
                     // Closing a keyboard that has already closed is going
@@ -2265,23 +2074,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             .keyboard_open()
                     {
                         previous = Some("The keyboard was already away".to_owned());
-                        self.report(
-                            index,
-                            &snapshot,
-                            &answers,
-                            Some(&act),
-                            Went {
-                                repeating: repeated,
-                                acted: false,
-                            },
-                            Spent {
-                                read_ms,
-                                step_ms: elapsed_ms(began),
-                                waited_ms: waited.get(),
-                                judged_ms,
-                                settled_ms,
-                            },
-                        );
+                        self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
                     let typed = self.perform_typing(&command)?;
@@ -2330,7 +2123,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // attempt.
                     let moved =
                         self.settled_on_a_new_screen(snapshot.fingerprint(), ineffective + 1)?;
-                    settled_ms = elapsed_ms(acting);
+                    timing.settled_ms = elapsed_ms(acting);
                     // What the device saw the command do, which the screen
                     // alone cannot say: a tap refused because a banner sat
                     // over its target leaves the page as it was, exactly as a
@@ -2372,23 +2165,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 }
                 Reached::Nothing => {}
                 Reached::Unreachable => {
-                    self.report(
-                        index,
-                        &snapshot,
-                        &answers,
-                        None,
-                        Went {
-                            repeating: repeated,
-                            acted: false,
-                        },
-                        Spent {
-                            read_ms,
-                            step_ms: elapsed_ms(began),
-                            waited_ms: waited.get(),
-                            judged_ms,
-                            settled_ms,
-                        },
-                    );
+                    self.report(&told, &timing, None, false);
                     return Ok(Ending::Uncertain {
                         because: Indecision::Covered,
                     });
@@ -2399,23 +2176,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // settled, so the step's own cost includes both. A step resolved
             // by an escalation is logged with what was actually sent to the
             // device rather than with the refusal that preceded it.
-            self.report(
-                index,
-                &snapshot,
-                &answers,
-                Some(&act),
-                Went {
-                    repeating: repeated,
-                    acted: !refused,
-                },
-                Spent {
-                    read_ms,
-                    step_ms: elapsed_ms(began),
-                    waited_ms: waited.get(),
-                    judged_ms,
-                    settled_ms,
-                },
-            );
+            self.report(&told, &timing, Some(&act), !refused);
         }
         Ok(Ending::OutOfSteps { limit: self.limit })
     }
@@ -2616,28 +2377,49 @@ fn deletes(label: &str) -> bool {
     )
 }
 
-/// How a step turned out, apart from what it chose.
-#[derive(Debug, Clone, Copy)]
-struct Went {
-    /// How many times in a row this had already been done.
+/// What a step's report says of the step itself: which one it was, the
+/// screen it read, what was judged of that screen, and how many times in a
+/// row the same thing had already been done.
+#[derive(Clone, Copy)]
+struct Told<'s> {
+    index: u32,
+    snapshot: &'s Snapshot,
+    answers: &'s StepAnswers,
     repeating: Option<u32>,
-    /// Whether the action was carried out, or waited out instead.
-    acted: bool,
 }
 
-/// Where a step's time went.
+/// Where a step's time is going, kept as the step goes.
 ///
 /// The `_ms` on every field is the unit and is kept: these are handed
 /// straight to [`StepReport`], whose fields are public and where a bare
 /// `read` would not say what it counts.
-#[derive(Debug, Clone, Copy, Default)]
 #[allow(clippy::struct_field_names)]
-struct Spent {
+struct Timing {
+    /// When the step began, which the step's own cost is measured from.
+    began: std::time::Instant,
     read_ms: u64,
-    step_ms: u64,
-    waited_ms: u64,
     judged_ms: u64,
+    /// Time this step spent on somebody else, accumulated as it is asked for.
+    waited_ms: u64,
+    /// Zero until the act, since a step that touches nothing settles nothing.
     settled_ms: u64,
+}
+
+impl Timing {
+    fn starting() -> Self {
+        Self {
+            began: std::time::Instant::now(),
+            read_ms: 0,
+            judged_ms: 0,
+            waited_ms: 0,
+            settled_ms: 0,
+        }
+    }
+
+    /// Count the time since `asking` as spent waiting on somebody else.
+    fn waited_since(&mut self, asking: std::time::Instant) {
+        self.waited_ms = self.waited_ms.saturating_add(elapsed_ms(asking));
+    }
 }
 
 /// Milliseconds since an instant, saturated rather than wrapped.
