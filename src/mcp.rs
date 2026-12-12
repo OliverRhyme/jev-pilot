@@ -42,7 +42,9 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::cli::{BrowserFlags, BrowserMode, CliError, RunRequest};
 use crate::desk::{Answered, Attendant, DeskState};
+use crate::judgment::Confidence;
 
 /// Which run a call is about, when more than one is going.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
@@ -152,6 +154,86 @@ pub struct StartArgs {
     /// keep their own floor whatever is passed here. Around 0.35 to 0.4 keeps
     /// most runs moving; the default of 0.6 asks often.
     pub floor: Option<f64>,
+}
+
+impl BrowserArgs {
+    /// The command line's browser flags for this argument.
+    ///
+    /// The owner's tabs reach another agent here, not the owner, so attach
+    /// and extension mode always name them by site alone.
+    fn flags(self) -> BrowserFlags {
+        let sites_only = matches!(self.mode.as_str(), "attach" | "extension");
+        BrowserFlags {
+            mode: Some(self.mode),
+            channel: self.channel,
+            endpoint: self.endpoint,
+            chrome: self.chrome,
+            headless: self.headless == Some(true),
+            sites_only,
+            tab: self.tab,
+            open: self.open,
+            ..BrowserFlags::default()
+        }
+    }
+}
+
+impl StartArgs {
+    /// The run this call asks for, checked as the command line would check
+    /// it, so that a run it would refuse is refused before anything starts.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about the run: a value that
+    /// flag does not take, a browser flag of another mode, a device and a
+    /// browser both named, a malformed secret reference, a field name
+    /// holding `=`.
+    pub fn request(self) -> Result<RunRequest, CliError> {
+        let Self {
+            goal,
+            device,
+            browser,
+            urls,
+            app,
+            accept,
+            text,
+            plan,
+            keys,
+            steps,
+            floor,
+        } = self;
+        let flags = match browser {
+            Some(browser) => browser.flags(),
+            None => BrowserFlags::default(),
+        };
+        let browser = BrowserFlags {
+            urls: urls.unwrap_or_default(),
+            ..flags
+        }
+        .target()?;
+        let mut request = RunRequest {
+            device,
+            browser,
+            app: app.map(Into::into),
+            accept: accept.unwrap_or_default(),
+            texts: text
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(field, words)| (field.into(), words.into()))
+                .collect(),
+            plan: plan.unwrap_or_default(),
+            keys,
+            ..RunRequest::new(goal)
+        };
+        if let Some(steps) = steps {
+            request.steps = steps;
+        }
+        if let Some(floor) = floor {
+            request.floor = Confidence::new(floor).ok_or_else(|| CliError::BadValue {
+                flag: "--floor",
+                got: floor.to_string(),
+            })?;
+        }
+        request.checked()
+    }
 }
 
 /// What answering a run takes.
@@ -307,13 +389,12 @@ impl Pilot {
         &self,
         Parameters(args): Parameters<StartArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let arguments = to_value(&args);
-        let line = match invocation("start_run", &arguments) {
-            Ok(line) => line,
-            Err(said) => return Ok(refused(&said)),
+        let request = match args.request() {
+            Ok(request) => request,
+            Err(error) => return Ok(refused(&format!("jev-pilot would refuse this: {error}"))),
         };
 
-        let (name, desk) = match self.launch(line, &run_key(&arguments)) {
+        let (name, desk) = match self.launch(request) {
             Ok(run) => run,
             Err(said) => return Ok(said),
         };
@@ -329,16 +410,14 @@ impl Pilot {
     /// Apart from the tool it serves so that the lock on the sessions is taken
     /// and given back here, with no waiting in between: a guard held across a
     /// wait would keep every other call out for as long as this one waits.
-    fn launch(
-        &self,
-        mut line: Vec<String>,
-        name: &str,
-    ) -> Result<(String, Attendant), CallToolResult> {
+    fn launch(&self, mut request: RunRequest) -> Result<(String, Attendant), CallToolResult> {
+        let name = run_key(&request);
         let Ok(mut sessions) = self.sessions.lock() else {
             return Err(refused(&poisoned()));
         };
         let busy = sessions.still_running();
-        if let Some(already) = busy_with(name, &busy.iter().map(String::as_str).collect::<Vec<_>>())
+        if let Some(already) =
+            busy_with(&name, &busy.iter().map(String::as_str).collect::<Vec<_>>())
         {
             return Err(refused(&format!(
                 "{already} is already being driven. Watch it with run_status, answer it with \
@@ -346,7 +425,6 @@ impl Pilot {
             )));
         }
 
-        let name = name.to_owned();
         let desk = match Attendant::fresh(std::env::temp_dir().join(format!(
             "jev-pilot-mcp-{}",
             name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
@@ -358,7 +436,7 @@ impl Pilot {
                 )));
             }
         };
-        line = with_desk(line, desk.dir());
+        request.desk = Some(desk.dir().to_path_buf());
 
         // Kept, because it is where the run says what it is doing, and the
         // only account of a run that died before it could write its ending.
@@ -369,7 +447,7 @@ impl Pilot {
         };
 
         match std::process::Command::new(binary())
-            .args(&line)
+            .args(request.to_args())
             // Kept open, not because a run reads anything from it, but
             // because it is how an answer written to the desk is announced.
             .stdin(std::process::Stdio::piped())
@@ -838,8 +916,7 @@ pub fn which_run(asked: Option<&str>, running: &[&str]) -> Result<String, String
 ///
 /// # Errors
 /// Returns what to tell the caller when the arguments do not make a call
-/// worth running: a run with no goal, or a call naming both a device and a
-/// browser.
+/// worth running, such as a call naming both a device and a browser.
 pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<String>, String> {
     let text = |key: &str| {
         arguments
@@ -865,12 +942,9 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
     }
     let mut args = Vec::new();
     // A subcommand is only recognised as the first word, so the device goes
-    // after it; a run has no subcommand and takes the device first.
+    // after it.
     let device_flags: Vec<String> =
         text("device").map_or_else(Vec::new, |device| vec!["--device".to_owned(), device]);
-    if tool == "start_run" {
-        args.extend(device_flags.iter().cloned());
-    }
     match tool {
         "observe" | "devices" => {
             args.push(tool.to_owned());
@@ -897,45 +971,6 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
                 args.push("install".to_owned());
             }
         }
-        "start_run" => {
-            let goal = text("goal").ok_or_else(|| "a run needs a goal".to_owned())?;
-            if let Some(browser) = browser {
-                browser_flags(browser, &mut args);
-            }
-            for url in strings(arguments.get("urls")) {
-                args.push("--url".to_owned());
-                args.push(url.to_owned());
-            }
-            if let Some(app) = text("app") {
-                args.push("--app".to_owned());
-                args.push(app);
-            }
-            for claim in strings(arguments.get("accept")) {
-                args.push("--accept".to_owned());
-                args.push(claim.to_owned());
-            }
-            text_flags(arguments.get("text"), &mut args)?;
-            for step in strings(arguments.get("plan")) {
-                args.push("--then".to_owned());
-                args.push(step.to_owned());
-            }
-            if let Some(keys) = text("keys") {
-                args.push("--keys".to_owned());
-                args.push(keys);
-            }
-            if let Some(steps) = arguments.get("steps").and_then(serde_json::Value::as_u64) {
-                args.push("--steps".to_owned());
-                args.push(steps.to_string());
-            }
-            if let Some(floor) = arguments.get("floor").and_then(serde_json::Value::as_f64) {
-                args.push("--floor".to_owned());
-                args.push(floor.to_string());
-            }
-            // Last, after `--`: a one-word goal is still a goal there, and one
-            // that starts with a dash is not read as a flag.
-            args.push("--".to_owned());
-            args.push(goal);
-        }
         _ => return Err(format!("{tool} is not a tool this server has")),
     }
     // Read by the same parser the run will use, so what it would refuse is
@@ -949,37 +984,6 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
 /// How long a look at an attached browser waits for the owner to click Allow,
 /// in seconds.
 const ALLOW_WAIT_FOR_A_LOOK: u64 = 40;
-
-/// The command line's `--text` flags for a `text` argument.
-///
-/// Sent as `field=words` and split at the first `=`, so a field name
-/// holding one would put the wrong words in the wrong field; it is refused.
-fn text_flags(text: Option<&serde_json::Value>, args: &mut Vec<String>) -> Result<(), String> {
-    let Some(words) = text.and_then(serde_json::Value::as_object) else {
-        return Ok(());
-    };
-    for (field, said) in words {
-        if field.contains('=') {
-            return Err(format!(
-                "a field name cannot contain '=': {field:?} would be read as another field"
-            ));
-        }
-        if let Some(said) = said.as_str() {
-            args.push("--text".to_owned());
-            args.push(format!("{field}={said}"));
-        }
-    }
-    Ok(())
-}
-
-/// The strings in a JSON array, skipping anything else.
-fn strings(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
-    value
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(serde_json::Value::as_str)
-}
 
 /// The command line's flags for a `browser` argument, in the order the
 /// argument's fields are documented.
@@ -1018,24 +1022,16 @@ fn browser_flags(browser: &serde_json::Value, args: &mut Vec<String>) {
 /// attached to one Chrome would take turns at its tabs, and the extension's
 /// host serves one run and tells any other it is busy.
 #[must_use]
-pub fn run_key(arguments: &serde_json::Value) -> String {
-    let text = |value: &serde_json::Value, key: &str| {
-        value
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-    };
-    if let Some(browser) = arguments.get("browser").filter(|b| b.is_object()) {
-        return match text(browser, "mode").as_deref() {
-            Some("attach") => format!(
-                "browser:attach:{}",
-                text(browser, "channel").unwrap_or_else(|| "stable".to_owned())
-            ),
-            Some("extension") => "browser:extension".to_owned(),
-            _ => "browser:fresh".to_owned(),
-        };
+pub fn run_key(request: &RunRequest) -> String {
+    match request.browser.as_ref().map(|browser| &browser.mode) {
+        Some(BrowserMode::Attach { channel, .. }) => format!("browser:attach:{channel}"),
+        Some(BrowserMode::Extension { .. }) => "browser:extension".to_owned(),
+        Some(BrowserMode::Fresh { .. }) => "browser:fresh".to_owned(),
+        None => request
+            .device
+            .clone()
+            .unwrap_or_else(|| UNNAMED_DEVICE.to_owned()),
     }
-    text(arguments, "device").unwrap_or_else(|| UNNAMED_DEVICE.to_owned())
 }
 
 /// What a phone run that named no device is called.
@@ -1084,26 +1080,6 @@ pub fn answer_from(arguments: &serde_json::Value) -> Option<serde_json::Value> {
         answer.insert("text".to_owned(), text.into());
     }
     (!answer.is_empty()).then_some(serde_json::Value::Object(answer))
-}
-
-/// A run's command line with the desk it reports to.
-///
-/// The goal is the one positional and must stay last, after the `--` that
-/// ends the options: a flag put after it would be read as another goal.
-#[must_use]
-pub fn with_desk(mut line: Vec<String>, desk: &std::path::Path) -> Vec<String> {
-    let goal = line.pop().unwrap_or_default();
-    let options_ended = line.last().map(String::as_str) == Some("--");
-    if options_ended {
-        line.pop();
-    }
-    line.push("--desk".to_owned());
-    line.push(desk.display().to_string());
-    if options_ended {
-        line.push("--".to_owned());
-    }
-    line.push(goal);
-    line
 }
 
 /// The program to run for each tool call: this one.
