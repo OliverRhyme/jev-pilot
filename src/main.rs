@@ -476,8 +476,6 @@ where
     let dir = desk_dir.unwrap_or_else(|| std::env::temp_dir().join("jev-pilot-desk"));
     let supplied: Vec<Box<str>> = texts.iter().map(|(field, _)| field.clone()).collect();
     let desk = Rc::new(Desk::new(dir.clone(), texts)?);
-    let transcript = dir.join("steps.jsonl");
-    let _ = std::fs::remove_file(&transcript);
 
     println!("goal   : {goal}");
     println!(

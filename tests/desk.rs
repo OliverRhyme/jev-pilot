@@ -548,3 +548,28 @@ fn an_ending_with_nothing_done_says_so() {
         "{ending}"
     );
 }
+
+/// A run that starts on a desk an earlier run used starts it clean: a question,
+/// an answer, steps or an ending left there belong to that run, and read as
+/// this one's they would answer the wrong impasse or end a run before it began.
+#[test]
+fn a_run_that_starts_on_a_used_desk_finds_nothing_of_the_last_one() {
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-used");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a desk");
+    for (name, left) in [
+        ("ask.json", r#"{"kind":"which_action","step":7}"#),
+        ("answer.json", r#"{"operation":"tap"}"#),
+        ("steps.jsonl", "{\"step\":7}\n"),
+        ("ending.json", r#"{"ending":"ErrorScreen","actions":4}"#),
+    ] {
+        std::fs::write(dir.join(name), left).expect("left by the last run");
+    }
+
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let _desk = Desk::at(dir.clone(), typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+
+    for name in ["ask.json", "answer.json", "steps.jsonl", "ending.json"] {
+        assert!(!dir.join(name).exists(), "{name} from the last run");
+    }
+}

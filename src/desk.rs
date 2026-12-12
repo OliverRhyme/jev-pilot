@@ -69,6 +69,11 @@ impl Desk {
     /// process's own terminal: a test supplies its own channel, and so could
     /// anything else that wants to answer without a keyboard.
     ///
+    /// The desk is started clean. A folder is reused from run to run, and
+    /// whatever an earlier run left in it (a question it was killed in the
+    /// middle of, an answer to that question, its steps, its ending) would
+    /// otherwise pass for this run's.
+    ///
     /// # Errors
     /// Returns the error from making the directory the desk lives in.
     pub fn at(
@@ -77,7 +82,7 @@ impl Desk {
         texts: Vec<(Box<str>, Box<str>)>,
         look_again_after: Duration,
     ) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&dir)?;
+        start_clean(&dir)?;
         Ok(Self {
             dir,
             typed,
@@ -374,6 +379,17 @@ impl Closing<'_> {
             Self::Ended { .. } => None,
         }
     }
+}
+
+/// Make the folder, and take away anything an earlier run left in it.
+///
+/// Removal errors are ignored: a file that is not there is the state wanted.
+fn start_clean(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for name in [ASK, ANSWER, STEPS, ENDING] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    Ok(())
 }
 
 /// The question a run is waiting on.
