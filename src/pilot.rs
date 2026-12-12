@@ -935,19 +935,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     pub const ANSWERS_HEARD: u32 = 3;
 
     /// How many times a run may be on one screen before it is going in
-    /// circles.
-    ///
-    /// Four rather than three: a menu returned to twice on the way through a
-    /// flow is ordinary, and a loop shows itself quickly enough at four.
-    pub const VISITS_ALLOWED: u32 = 4;
+    /// circles: [`Memory::VISITS_ALLOWED`].
+    pub const VISITS_ALLOWED: u32 = Memory::VISITS_ALLOWED;
 
-    /// How many screens back a run remembers having been on.
-    ///
-    /// Long enough to span a lap of a flow: a transfer re-entered from its
-    /// menu takes around a dozen steps, and a window that short evicts the
-    /// screen before the run comes back to it — which is how three laps of
-    /// one flow went unrecognised.
-    pub const MEMORY: usize = 32;
+    /// How many screens back a run remembers having been on:
+    /// [`Memory::MEMORY`].
+    pub const MEMORY: usize = Memory::MEMORY;
 
     /// How long a named app is given to put something on screen.
     ///
@@ -1462,22 +1455,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 catalog = catalog.accepting_text();
             }
             let here = snapshot.place();
-            let seen_before = memory
-                .visited
-                .iter()
-                .rev()
-                .position(|been| *been == here)
-                .map(|ago| u32::try_from(ago + 1).unwrap_or(u32::MAX));
-            memory.visited.push(here);
-            if memory.visited.len() > Self::MEMORY {
-                memory.visited.remove(0);
-            }
-            let going_in_circles = memory.visited.iter().filter(|been| **been == here).count()
-                >= Self::VISITS_ALLOWED as usize;
-
-            // Said once it has actually happened twice: doing a thing once is
-            // not repeating oneself, and a warning on every step is noise.
-            let repeated = (memory.repeating >= 2).then_some(memory.repeating);
+            let arrival = memory.arrive(here);
             // Copied rather than borrowed: this step's own action joins the
             // history below, and what was shown to the judge is what the
             // escalation and the report must show too.
@@ -1568,8 +1546,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             keyboard_open: snapshot.keyboard_open(),
                             says: &snapshot.notices().collect::<Vec<_>>(),
                             unavailable: &snapshot.unavailable().collect::<Vec<_>>(),
-                            seen_before,
-                            repeating: repeated,
+                            seen_before: arrival.seen_before,
+                            repeating: arrival.repeating,
                             lately: &recent,
                             sequence: sequence.as_ref(),
                             empty_fields: &empty_fields,
@@ -1587,28 +1565,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 index,
                 snapshot: &snapshot,
                 answers: &answers,
-                repeating: repeated,
+                repeating: arrival.repeating,
             };
-
-            // Two screens can take turns for ever, each changing into the
-            // other, so nothing looks like standing still: the guard against
-            // a screen that does not move never fires, and the guard against
-            // a repeated action sees a different screen each time.
-            //
-            // Being on one screen this many times is the shape of that, and
-            // of any longer round trip through a flow. Measured on a transfer
-            // form whose summary appeared and withdrew, and on a form
-            // re-entered from its own menu three times over.
-            //
-            // Getting nowhere is an impasse like any other: asked about when
-            // there is someone to ask, and the end of the run when there is
-            // not. Measured: a run chose a line of Google's AI Overview that
-            // is not a link at 0.93, again and again, and ended for going in
-            // circles when a second opinion could have picked a real result.
-            let stuck = memory
-                .stalled
-                .take()
-                .or_else(|| going_in_circles.then_some(Self::VISITS_ALLOWED));
 
             // What acting here would cost is judged of the screen, not of the
             // gesture: tapping Confirm Transfer is an ordinary tap that sends
@@ -1626,9 +1584,15 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             if screened(answers.warns) && decided.as_ref().is_ok_and(goes_on) {
                 decided = Err(Indecision::Warned);
             }
+            // Getting nowhere is an impasse like any other: asked about when
+            // there is someone to ask, and the end of the run when there is
+            // not. Measured: a run chose a line of Google's AI Overview that
+            // is not a link at 0.93, again and again, and ended for going in
+            // circles when a second opinion could have picked a real result.
+            //
             // A confident verdict still stands; anything else from a run that
             // is getting nowhere goes to the second opinion.
-            if let Some(repeated) = stuck
+            if let Some(repeated) = arrival.stuck
                 && !matches!(decided, Ok(Decision::Ready(Act::Finish(_))))
             {
                 decided = Err(Indecision::NoProgress { repeated });
