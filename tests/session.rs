@@ -5,7 +5,8 @@
 #![cfg(feature = "browser")]
 
 use jev_pilot::browser::discover::{
-    ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, user_data_dir,
+    ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, page_tabs,
+    user_data_dir,
 };
 use jev_pilot::browser::transport::ConnectError;
 use jev_pilot::platform::page::PageTab;
@@ -320,6 +321,41 @@ fn without_a_match_string_only_a_single_tab_is_chosen() {
         choose_tab(&tabs(), None),
         Err(TabChoice::Ambiguous(_))
     ));
+}
+
+/// Chrome lists service workers and its own UI among its targets; only pages
+/// are tabs a run may drive, and none of them is the run's own until a run
+/// says so. Read from a real Chrome's reply.
+#[test]
+fn only_pages_are_listed_as_tabs_from_a_real_target_list() {
+    let targets: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/cdp/signup/targets.json")).expect("JSON");
+
+    let tabs = page_tabs(&targets);
+
+    assert_eq!(
+        tabs,
+        vec![
+            PageTab {
+                key: TabKey::new("E8DD778F620BA08560C3270923315360"),
+                title: "about:blank".into(),
+                url: "about:blank".into(),
+                opened_by_run: false,
+            },
+            PageTab {
+                key: TabKey::new("933B271DD0EC81D3402A478AE60B40E5"),
+                title: "Sign up".into(),
+                url: "http://127.0.0.1:52578/signup".into(),
+                opened_by_run: false,
+            },
+        ]
+    );
+}
+
+/// A reply with no target list is no tabs, not a failure.
+#[test]
+fn a_reply_without_targets_lists_no_tabs() {
+    assert_eq!(page_tabs(&json!({})), Vec::<PageTab>::new());
 }
 
 // --- launching a fresh browser ---

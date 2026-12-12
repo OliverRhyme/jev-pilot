@@ -561,8 +561,8 @@ mod web {
     use super::{drive, print_screen};
     use jev_pilot::browser::device::BrowserDevice;
     use jev_pilot::browser::discover::{
-        ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, read_active_port,
-        tab_line, user_data_dir,
+        ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, page_tabs,
+        read_active_port, tab_line, user_data_dir,
     };
     use jev_pilot::browser::engine::{BrowserCommand, BrowserEngine as _, CdpEngine};
     use jev_pilot::browser::launch::{Fresh, Interrupted, LaunchError, find_chrome};
@@ -572,7 +572,7 @@ mod web {
     use jev_pilot::device::{Command, Device};
     use jev_pilot::platform::browser::Browser;
     use jev_pilot::platform::page::PageTab;
-    use jev_pilot::snapshot::{Snapshot, TabKey};
+    use jev_pilot::snapshot::Snapshot;
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use std::sync::{Mutex, MutexGuard, Once, PoisonError};
@@ -841,25 +841,6 @@ mod web {
             tabs: page_tabs(&targets),
             fresh,
         })
-    }
-
-    fn page_tabs(targets: &Value) -> Vec<PageTab> {
-        targets
-            .get("targetInfos")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
-            .map(|t| {
-                let s = |k: &str| t.get(k).and_then(Value::as_str).unwrap_or_default();
-                PageTab {
-                    key: TabKey::new(s("targetId")),
-                    title: s("title").into(),
-                    url: s("url").into(),
-                    opened_by_run: false,
-                }
-            })
-            .collect()
     }
 
     /// Whether tabs are to be listed by id and site alone.
