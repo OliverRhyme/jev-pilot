@@ -1,141 +1,356 @@
-//! A run described by the MCP server reads back, through the command line,
-//! as the run it described. Pure: nothing here starts a process.
-#![cfg(feature = "mcp")]
+//! A run request written as a command line reads back as the same request.
+//! Pure: nothing here starts a process.
+//!
+//! Two programs describe a run, a person at a shell and the MCP server, and
+//! one reads it: `cli::parse`. The writer sits beside the reader, and this
+//! is the law that keeps them agreeing: an option parsed but not written, or
+//! written but not parsed, fails here.
 
-use jev_pilot::cli::{BrowserMode, Invocation, RunRequest, parse};
-use serde_json::{Value, json};
+use jev_pilot::cli::{
+    BrowserFlags, BrowserMode, BrowserTarget, CliError, Invocation, RunRequest, parse,
+};
+use jev_pilot::judgment::Confidence;
 
-/// Every field a `start_run` call can carry, each in at least one request,
-/// and each browser mode.
-fn requests() -> Vec<Value> {
-    vec![
-        json!({"goal": "open settings"}),
-        json!({"goal": "logout"}),
-        json!({"goal": "-v is not a flag here"}),
-        json!({
-            "goal": "send fifty pesos",
-            "device": "abc123",
-            "app": "com.example.wallet",
-            "accept": ["A receipt is on screen", "The amount is 50"],
-            "text": {"amount": "50", "note": "a=b", "password": "secret:bank/password"},
-            "plan": ["Log in", "Open Transfer"],
-            "keys": "246810",
-            "steps": 40,
-            "floor": 0.35,
-        }),
-        json!({
-            "goal": "Sign up for an account",
-            "browser": {"mode": "attach", "tab": "github.com", "channel": "beta",
-                "endpoint": "ws://127.0.0.1:9222/devtools/browser/x"},
-            "urls": ["https://github.com/signup", "https://github.com/login"],
-        }),
-        json!({
-            "goal": "Sign up for an account",
-            "browser": {"mode": "fresh", "open": "https://example.test/signup",
-                "chrome": "/opt/cft/chrome", "headless": true},
-            "urls": ["https://example.test/signup", "https://example.test/terms"],
-        }),
-        json!({
-            "goal": "Star the repository",
-            "browser": {"mode": "extension", "open": "https://github.com/x/y"},
-        }),
-    ]
+fn confidence(value: f64) -> Confidence {
+    Confidence::new(value).expect("a probability")
 }
 
-fn strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect()
+fn target(mode: BrowserMode) -> BrowserTarget {
+    BrowserTarget {
+        mode,
+        tab: None,
+        open: None,
+        urls: Vec::new(),
+        skip: Vec::new(),
+    }
+}
+
+/// Every field of a run, each set in at least one request, and each browser
+/// mode with each of its own options.
+fn requests() -> Vec<RunRequest> {
+    let everything = RunRequest {
+        device: Some("abc123".to_owned()),
+        app: Some("com.example.wallet".into()),
+        accept: vec![
+            "A receipt is on screen".to_owned(),
+            "The amount is 50".to_owned(),
+        ],
+        texts: vec![
+            ("amount".into(), "50".into()),
+            ("note".into(), "a=b".into()),
+            ("password".into(), "secret:bank/password".into()),
+        ],
+        plan: vec!["Log in".to_owned(), "--then is a step too".to_owned()],
+        keys: Some("246810".to_owned()),
+        steps: 40,
+        floor: confidence(0.35),
+        desk: Some("/tmp/a desk".into()),
+        ..RunRequest::new("send fifty pesos")
+    };
+    let attach = RunRequest {
+        browser: Some(BrowserTarget {
+            tab: Some("github.com".into()),
+            urls: vec!["https://github.com/signup".into()],
+            skip: vec!["Score".into(), "Level".into()],
+            ..target(BrowserMode::Attach {
+                channel: "beta".into(),
+                endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
+                allow_wait: 40,
+                sites_only: true,
+            })
+        }),
+        ..RunRequest::new("Sign up for an account")
+    };
+    let attach_plainly = RunRequest {
+        browser: Some(target(BrowserMode::Attach {
+            channel: "stable".into(),
+            endpoint: None,
+            allow_wait: 120,
+            sites_only: false,
+        })),
+        ..RunRequest::new("Star the repository")
+    };
+    let fresh = RunRequest {
+        browser: Some(BrowserTarget {
+            open: Some("https://example.test/signup".into()),
+            urls: vec![
+                "https://example.test/signup".into(),
+                "https://example.test/terms".into(),
+            ],
+            ..target(BrowserMode::Fresh {
+                chrome: Some("/opt/cft/chrome".into()),
+                headless: true,
+            })
+        }),
+        floor: confidence(0.9),
+        ..RunRequest::new("Sign up for an account")
+    };
+    let extension = RunRequest {
+        browser: Some(BrowserTarget {
+            open: Some("https://github.com/x/y".into()),
+            urls: vec!["https://github.com/x/y".into()],
+            ..target(BrowserMode::Extension { sites_only: true })
+        }),
+        ..RunRequest::new("Star the repository")
+    };
+    vec![
+        RunRequest::new("open settings"),
+        RunRequest::new("logout"),
+        RunRequest::new("-v is not a flag here"),
+        RunRequest::new("observe"),
+        everything,
+        attach,
+        attach_plainly,
+        fresh,
+        extension,
+    ]
 }
 
 #[test]
 fn every_run_request_reads_back_as_itself() {
     for request in requests() {
-        let line = jev_pilot::mcp::invocation("start_run", &request).expect("startable");
-        let Ok(Invocation::Run(RunRequest {
-            goal,
-            device,
-            accept,
-            steps,
-            app,
-            texts,
-            plan,
-            keys,
-            browser,
-            ..
-        })) = parse(line.clone())
-        else {
-            panic!("{line:?} is not a run");
-        };
-        let said = |key: &str| request.get(key).and_then(Value::as_str).map(str::to_owned);
-
-        assert_eq!(Some(goal.to_string()), said("goal"), "{line:?}");
-        assert_eq!(device, said("device"), "{line:?}");
-        assert_eq!(app.map(String::from), said("app"), "{line:?}");
-        assert_eq!(keys, said("keys"), "{line:?}");
-        assert_eq!(accept, strings(&request["accept"]), "{line:?}");
-        assert_eq!(plan, strings(&request["plan"]), "{line:?}");
+        let line = request.to_args();
         assert_eq!(
-            u64::from(steps),
-            request["steps"].as_u64().unwrap_or(15),
+            parse(line.clone()),
+            Ok(Invocation::Run(request.clone())),
             "{line:?}"
         );
-        let wanted: Vec<(String, String)> = request["text"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(field, words)| (field.clone(), words.as_str().unwrap_or_default().to_owned()))
-            .collect();
-        let got: Vec<(String, String)> = texts
-            .into_iter()
-            .map(|(field, words)| (field.into(), words.into()))
-            .collect();
-        assert_eq!(got, wanted, "{line:?}");
-
-        let Some(asked) = request.get("browser") else {
-            assert!(browser.is_none(), "{line:?}");
-            continue;
-        };
-        let browser = browser.expect("a browser run");
-        let field = |key: &str| asked.get(key).and_then(Value::as_str).map(str::to_owned);
-        assert_eq!(browser.tab.map(String::from), field("tab"), "{line:?}");
-        assert_eq!(browser.open.map(String::from), field("open"), "{line:?}");
-        let mut urls: Vec<String> = field("open").into_iter().collect();
-        for url in strings(&request["urls"]) {
-            if !urls.contains(&url) {
-                urls.push(url);
-            }
-        }
-        let got: Vec<String> = browser.urls.into_iter().map(String::from).collect();
-        assert_eq!(got, urls, "{line:?}");
-        match (field("mode").as_deref(), browser.mode) {
-            (
-                Some("attach"),
-                BrowserMode::Attach {
-                    channel, endpoint, ..
-                },
-            ) => {
-                assert_eq!(Some(channel.to_string()), field("channel"), "{line:?}");
-                assert_eq!(endpoint.map(String::from), field("endpoint"), "{line:?}");
-            }
-            (Some("fresh"), BrowserMode::Fresh { chrome, headless }) => {
-                assert_eq!(
-                    chrome.map(|c| c.display().to_string()),
-                    field("chrome"),
-                    "{line:?}"
-                );
-                assert_eq!(
-                    headless,
-                    asked["headless"].as_bool().unwrap_or(false),
-                    "{line:?}"
-                );
-            }
-            (Some("extension"), BrowserMode::Extension { .. }) => {}
-            (mode, got) => panic!("asked for {mode:?}, got {got:?}"),
-        }
     }
+}
+
+/// What the parser accepts, the check accepts unchanged.
+#[test]
+fn a_request_the_command_line_accepts_passes_its_check() {
+    for request in requests() {
+        assert_eq!(request.clone().checked(), Ok(request));
+    }
+}
+
+/// The looks another program starts read back as themselves too.
+#[test]
+fn every_look_reads_back_as_itself() {
+    let looks = [
+        Invocation::Observe {
+            device: None,
+            browser: None,
+        },
+        Invocation::Observe {
+            device: Some("abc123".to_owned()),
+            browser: None,
+        },
+        Invocation::Observe {
+            device: None,
+            browser: Some(BrowserTarget {
+                tab: Some("7".into()),
+                ..target(BrowserMode::Extension { sites_only: true })
+            }),
+        },
+        Invocation::Devices { browser: None },
+        Invocation::Devices {
+            browser: Some(target(BrowserMode::Fresh {
+                chrome: None,
+                headless: true,
+            })),
+        },
+        Invocation::Helper {
+            device: None,
+            install: false,
+        },
+        Invocation::Helper {
+            device: Some("abc123".to_owned()),
+            install: true,
+        },
+    ];
+    for look in looks {
+        let line = look.to_args().expect("a look has a command line");
+        assert_eq!(parse(line.clone()), Ok(look.clone()), "{line:?}");
+        assert_eq!(look.clone().checked(), Ok(look));
+    }
+}
+
+/// Only what another program starts is written; the rest has no line.
+#[test]
+fn a_command_nothing_else_starts_has_no_line() {
+    for command in [Invocation::Mcp, Invocation::Help, Invocation::Host] {
+        assert_eq!(command.to_args(), None, "{command:?}");
+    }
+}
+
+/// Words for a field go over as `field=words`, split at the first `=`, so a
+/// field name holding one would be typed into the wrong field with the wrong
+/// words. It is refused instead.
+#[test]
+fn a_field_name_holding_an_equals_sign_is_refused_not_split() {
+    let request = RunRequest {
+        texts: vec![("a=b".into(), "c".into())],
+        ..RunRequest::new("sign in")
+    };
+
+    let refused = request.checked().expect_err("refused");
+
+    assert_eq!(refused, CliError::EqualsInField("a=b".to_owned()));
+    assert!(refused.to_string().contains("a=b"), "{refused}");
+}
+
+/// A request built by another program is refused in the parser's own words,
+/// for anything the command line would refuse.
+#[test]
+fn a_request_the_command_line_would_refuse_is_refused_in_its_words() {
+    let no_steps = RunRequest {
+        steps: 0,
+        ..RunRequest::new("open settings")
+    };
+    assert_eq!(
+        no_steps.checked(),
+        Err(CliError::BadValue {
+            flag: "--steps",
+            got: "0".to_owned()
+        })
+    );
+
+    let bad_reference = RunRequest {
+        keys: Some("secret:".to_owned()),
+        ..RunRequest::new("enter the PIN")
+    };
+    assert_eq!(
+        bad_reference.checked(),
+        Err(CliError::BadSecret { flag: "--keys" })
+    );
+
+    let both = RunRequest {
+        device: Some("abc123".to_owned()),
+        browser: Some(target(BrowserMode::Fresh {
+            chrome: None,
+            headless: false,
+        })),
+        ..RunRequest::new("open the page")
+    };
+    assert!(
+        matches!(
+            both.checked(),
+            Err(CliError::Conflict {
+                flag: "--device",
+                with: "--browser",
+                ..
+            })
+        ),
+        "a run drives one thing"
+    );
+
+    let unknown_channel = RunRequest {
+        browser: Some(target(BrowserMode::Attach {
+            channel: "nightly".into(),
+            endpoint: None,
+            allow_wait: 120,
+            sites_only: false,
+        })),
+        ..RunRequest::new("open the page")
+    };
+    assert_eq!(
+        unknown_channel.checked(),
+        Err(CliError::BadValue {
+            flag: "--channel",
+            got: "nightly".to_owned()
+        })
+    );
+
+    let both_tabs = RunRequest {
+        browser: Some(BrowserTarget {
+            tab: Some("7".into()),
+            open: Some("https://example.test".into()),
+            urls: vec!["https://example.test".into()],
+            ..target(BrowserMode::Extension { sites_only: false })
+        }),
+        ..RunRequest::new("open the page")
+    };
+    assert!(matches!(
+        both_tabs.checked(),
+        Err(CliError::Conflict {
+            flag: "--tab",
+            with: "--open",
+            ..
+        })
+    ));
+}
+
+/// A value its own line does not read back as is refused rather than started
+/// as some other request: here, a browser whose addresses leave out the one it
+/// opens, which the command line always adds.
+#[test]
+fn a_request_that_does_not_read_back_as_itself_is_refused() {
+    let request = RunRequest {
+        browser: Some(BrowserTarget {
+            open: Some("https://example.test".into()),
+            ..target(BrowserMode::Fresh {
+                chrome: None,
+                headless: true,
+            })
+        }),
+        ..RunRequest::new("open the page")
+    };
+
+    assert_eq!(request.checked(), Err(CliError::Unwritable));
+}
+
+/// The browser flags, filled in by another program, are checked against each
+/// other as the command line checks them.
+#[test]
+fn browser_flags_given_as_values_are_checked_as_flags_are() {
+    let fresh = |set: BrowserFlags| BrowserFlags {
+        mode: Some("fresh".to_owned()),
+        ..set
+    };
+    assert_eq!(
+        fresh(BrowserFlags {
+            channel: Some("beta".to_owned()),
+            ..BrowserFlags::default()
+        })
+        .target(),
+        Err(CliError::NeedsMode {
+            flag: "--channel",
+            mode: "attach"
+        })
+    );
+    assert_eq!(
+        BrowserFlags {
+            mode: Some("sideways".to_owned()),
+            ..BrowserFlags::default()
+        }
+        .target(),
+        Err(CliError::BadValue {
+            flag: "--browser",
+            got: "sideways".to_owned()
+        })
+    );
+    assert_eq!(BrowserFlags::default().target(), Ok(None));
+
+    let attach = BrowserFlags {
+        mode: Some("attach".to_owned()),
+        open: Some("https://example.test".to_owned()),
+        urls: vec![
+            "https://example.test".to_owned(),
+            "https://example.test/more".to_owned(),
+        ],
+        ..BrowserFlags::default()
+    }
+    .target()
+    .expect("a browser")
+    .expect("asked for");
+    assert_eq!(
+        attach.mode,
+        BrowserMode::Attach {
+            channel: "stable".into(),
+            endpoint: None,
+            allow_wait: 120,
+            sites_only: false
+        },
+        "the defaults the command line has"
+    );
+    assert_eq!(
+        attach.urls,
+        [
+            "https://example.test".into(),
+            "https://example.test/more".into()
+        ] as [Box<str>; 2]
+    );
 }

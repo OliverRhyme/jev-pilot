@@ -59,6 +59,66 @@ pub enum Invocation {
     Secret(SecretCommand),
 }
 
+impl Invocation {
+    /// The command line that [`parse`] reads back as this, for the commands
+    /// another program starts: a run, `observe`, `devices` and `helper`.
+    /// `None` for the rest, which nothing but a person starts.
+    #[must_use]
+    pub fn to_args(&self) -> Option<Vec<String>> {
+        let mut line = Line::default();
+        match self {
+            Self::Run(request) => return Some(request.to_args()),
+            Self::Observe { device, browser } => {
+                line.0.push("observe".to_owned());
+                line.option("--device", device.as_deref());
+                if let Some(browser) = browser {
+                    line.browser(browser);
+                }
+            }
+            Self::Devices { browser } => {
+                line.0.push("devices".to_owned());
+                if let Some(browser) = browser {
+                    line.browser(browser);
+                }
+            }
+            Self::Helper { device, install } => {
+                line.0.push("helper".to_owned());
+                line.option("--device", device.as_deref());
+                line.switch("install", *install);
+            }
+            Self::Mcp
+            | Self::Help
+            | Self::Version
+            | Self::Update
+            | Self::Extension(_)
+            | Self::Host
+            | Self::Secret(_) => return None,
+        }
+        Some(line.0)
+    }
+
+    /// This, if the command line it writes reads back as itself, as
+    /// [`RunRequest::checked`] does for a run. A command with no line has
+    /// nothing to check.
+    ///
+    /// # Errors
+    /// Returns the [`CliError`] the command line would give, or
+    /// [`CliError::Unwritable`] for a value its line does not read back as.
+    pub fn checked(self) -> Result<Self, CliError> {
+        if let Self::Run(request) = self {
+            return request.checked().map(Self::Run);
+        }
+        let Some(line) = self.to_args() else {
+            return Ok(self);
+        };
+        if parse(line)? == self {
+            Ok(self)
+        } else {
+            Err(CliError::Unwritable)
+        }
+    }
+}
+
 /// Everything a run is asked to do before it starts: the goal, what it
 /// drives, and its options.
 ///
@@ -120,6 +180,139 @@ impl RunRequest {
     #[must_use]
     pub fn floors(&self) -> crate::act::Floors {
         floors_from(self.floor)
+    }
+
+    /// The request, if the command line it writes reads back as itself.
+    ///
+    /// Checked by reading that line with [`parse`], so a request built by
+    /// another program, such as the MCP server, is refused for whatever the
+    /// command line would refuse, in the same words, and before anything is
+    /// started.
+    ///
+    /// # Errors
+    /// Returns the [`CliError`] the command line would give;
+    /// [`CliError::EqualsInField`] for words whose field name holds an `=`;
+    /// and [`CliError::Unwritable`] for a request its line does not read
+    /// back as.
+    pub fn checked(self) -> Result<Self, CliError> {
+        if let Some((field, _)) = self.texts.iter().find(|(field, _)| field.contains('=')) {
+            return Err(CliError::EqualsInField(field.to_string()));
+        }
+        match parse(self.to_args())? {
+            Invocation::Run(read) if read == self => Ok(self),
+            _ => Err(CliError::Unwritable),
+        }
+    }
+
+    /// The command line that [`parse`] reads back as this request.
+    ///
+    /// Options left at their defaults are not written, and the goal comes
+    /// last, after `--`: a one-word goal is still a goal there, and one that
+    /// starts with a dash is not read as a flag.
+    #[must_use]
+    pub fn to_args(&self) -> Vec<String> {
+        let mut line = Line::default();
+        line.option("--device", self.device.as_deref());
+        if let Some(browser) = &self.browser {
+            line.browser(browser);
+        }
+        line.option("--app", self.app.as_deref());
+        line.each("--accept", &self.accept);
+        for (field, words) in &self.texts {
+            line.option("--text", Some(&format!("{field}={words}")));
+        }
+        line.each("--then", &self.plan);
+        line.option("--keys", self.keys.as_deref());
+        if self.steps != DEFAULT_STEPS {
+            line.option("--steps", Some(&self.steps.to_string()));
+        }
+        if self.floor != default_floor() {
+            line.option("--floor", Some(&self.floor.get().to_string()));
+        }
+        line.option(
+            "--desk",
+            self.desk
+                .as_ref()
+                .map(|desk| desk.display().to_string())
+                .as_deref(),
+        );
+        line.0.push("--".to_owned());
+        line.0.push(self.goal.to_string());
+        line.0
+    }
+}
+
+/// A command line being written, flag by flag.
+#[derive(Default)]
+struct Line(Vec<String>);
+
+impl Line {
+    /// `flag` and its value, when there is one.
+    fn option(&mut self, flag: &str, value: Option<&str>) {
+        if let Some(value) = value {
+            self.0.push(flag.to_owned());
+            self.0.push(value.to_owned());
+        }
+    }
+
+    /// `flag` once for each value, in order.
+    fn each(&mut self, flag: &str, values: &[impl AsRef<str>]) {
+        for value in values {
+            self.option(flag, Some(value.as_ref()));
+        }
+    }
+
+    /// A flag that takes no value, when it is set.
+    fn switch(&mut self, flag: &str, set: bool) {
+        if set {
+            self.0.push(flag.to_owned());
+        }
+    }
+
+    /// The flags that name a browser and its tab.
+    fn browser(&mut self, target: &BrowserTarget) {
+        let (mode, sites_only) = match &target.mode {
+            BrowserMode::Attach { sites_only, .. } => ("attach", *sites_only),
+            BrowserMode::Extension { sites_only } => ("extension", *sites_only),
+            BrowserMode::Fresh { .. } => ("fresh", false),
+        };
+        self.option("--browser", Some(mode));
+        self.switch("--sites-only", sites_only);
+        self.option("--tab", target.tab.as_deref());
+        self.option("--open", target.open.as_deref());
+        match &target.mode {
+            BrowserMode::Attach {
+                channel,
+                endpoint,
+                allow_wait,
+                ..
+            } => {
+                let channel = Some(&**channel).filter(|channel| *channel != DEFAULT_CHANNEL);
+                self.option("--channel", channel);
+                self.option("--endpoint", endpoint.as_deref());
+                if *allow_wait != DEFAULT_ALLOW_WAIT {
+                    self.option("--allow-wait", Some(&allow_wait.to_string()));
+                }
+            }
+            BrowserMode::Fresh { chrome, headless } => {
+                self.option(
+                    "--chrome",
+                    chrome.as_ref().map(|c| c.display().to_string()).as_deref(),
+                );
+                self.switch("--headless", *headless);
+            }
+            BrowserMode::Extension { .. } => {}
+        }
+        // The --open address is always one of the run's addresses, so it is
+        // not written twice.
+        let others: Vec<&str> = target
+            .urls
+            .iter()
+            .map(|url| &**url)
+            .filter(|url| target.open.as_deref() != Some(*url))
+            .collect();
+        self.each("--url", &others);
+        self.each("--skip-row", &target.skip);
     }
 }
 
@@ -245,6 +438,12 @@ pub const DEFAULT_ALLOW_WAIT: u64 = 120;
 /// The release channels whose running Chrome can be attached to.
 pub const CHANNELS: &[&str] = &["stable", "beta", "dev", "canary"];
 
+/// The channel attach mode uses, unless told otherwise.
+pub const DEFAULT_CHANNEL: &str = "stable";
+
+/// The values `--browser` takes.
+const BROWSER_MODES: &[&str] = &["attach", "fresh", "extension"];
+
 /// Which browser, and how it is reached.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrowserMode {
@@ -351,6 +550,16 @@ pub enum CliError {
         /// Where it was.
         flag: &'static str,
     },
+    /// Words for a field whose name holds an `=`.
+    ///
+    /// On the command line a field's name ends at the first `=`, so the
+    /// words would be typed into another field. A shorter name serves, since
+    /// a field is found by what its name contains.
+    EqualsInField(String),
+    /// A value whose command line does not read back as it, such as a path
+    /// that is not valid Unicode, or a browser's addresses without the one it
+    /// opens.
+    Unwritable,
 }
 
 impl core::fmt::Display for CliError {
@@ -377,6 +586,13 @@ impl core::fmt::Display for CliError {
             }
             Self::BadSecret { flag } => {
                 write!(f, "{flag}: {}", crate::secret::NameError)
+            }
+            Self::EqualsInField(field) => write!(
+                f,
+                "a field name cannot contain '=': {field:?} would be read as another field"
+            ),
+            Self::Unwritable => {
+                f.write_str("this cannot be written as a command line that reads back as itself")
             }
             Self::ForeignOrigin(origin) => {
                 write!(f, "jev-pilot serves only its own extension, not {origin}")
@@ -808,20 +1024,36 @@ pub fn is_local_endpoint(endpoint: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
-/// The browser flags, as they are met, checked against each other at the end.
-#[derive(Default)]
-struct BrowserFlags {
-    mode: Option<String>,
-    channel: Option<String>,
-    endpoint: Option<String>,
-    allow_wait: Option<u64>,
-    chrome: Option<String>,
-    headless: bool,
-    sites_only: bool,
-    tab: Option<String>,
-    open: Option<String>,
-    urls: Vec<String>,
-    skip: Vec<String>,
+/// The browser flags as given, before they are checked against each other.
+///
+/// Public so that another program describing a browser, such as the MCP
+/// server, fills in the same raw form the command line does and has it
+/// checked by the same rules, rather than building a [`BrowserTarget`] past
+/// them. Each field is the flag of that name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowserFlags {
+    /// `--browser`: `attach`, `fresh` or `extension`.
+    pub mode: Option<String>,
+    /// `--channel`, attach only.
+    pub channel: Option<String>,
+    /// `--endpoint`, attach only.
+    pub endpoint: Option<String>,
+    /// `--allow-wait`, in seconds, attach only.
+    pub allow_wait: Option<u64>,
+    /// `--chrome`, fresh only.
+    pub chrome: Option<String>,
+    /// `--headless`, fresh only.
+    pub headless: bool,
+    /// `--sites-only`, extension and attach.
+    pub sites_only: bool,
+    /// `--tab`.
+    pub tab: Option<String>,
+    /// `--open`.
+    pub open: Option<String>,
+    /// Each `--url`.
+    pub urls: Vec<String>,
+    /// Each `--skip-row`.
+    pub skip: Vec<String>,
 }
 
 impl BrowserFlags {
@@ -835,7 +1067,7 @@ impl BrowserFlags {
         match word {
             "--browser" => {
                 let got = value(args, "--browser")?;
-                if !matches!(got.as_str(), "attach" | "fresh" | "extension") {
+                if !BROWSER_MODES.contains(&got.as_str()) {
                     return Err(CliError::BadValue {
                         flag: "--browser",
                         got,
@@ -882,6 +1114,21 @@ impl BrowserFlags {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// The browser target these flags name, checked against each other;
+    /// `None` when no browser was asked for.
+    ///
+    /// The values of single flags (a channel, an endpoint) are checked when
+    /// the command line is read, so a target from here is whole only once
+    /// its request has passed [`RunRequest::checked`] or
+    /// [`Invocation::checked`].
+    ///
+    /// # Errors
+    /// Returns [`CliError`] for an unknown mode, a flag of another mode, or
+    /// a tab both chosen and opened.
+    pub fn target(self) -> Result<Option<BrowserTarget>, CliError> {
+        self.finish(false, false)
     }
 
     /// The browser target, checked against the rest of the command line.
@@ -947,6 +1194,12 @@ impl BrowserFlags {
 
     /// The mode `--browser` named, refusing the flags of the other modes.
     fn mode(&self, mode: &str) -> Result<BrowserMode, CliError> {
+        if !BROWSER_MODES.contains(&mode) {
+            return Err(CliError::BadValue {
+                flag: "--browser",
+                got: mode.to_owned(),
+            });
+        }
         let attach_only = [
             (self.channel.is_some(), "--channel"),
             (self.endpoint.is_some(), "--endpoint"),
@@ -989,7 +1242,7 @@ impl BrowserFlags {
                 channel: self
                     .channel
                     .clone()
-                    .unwrap_or_else(|| "stable".to_owned())
+                    .unwrap_or_else(|| DEFAULT_CHANNEL.to_owned())
                     .into(),
                 endpoint: self.endpoint.clone().map(Into::into),
                 allow_wait: self.allow_wait.unwrap_or(DEFAULT_ALLOW_WAIT),
