@@ -263,3 +263,61 @@ fn the_history_keeps_the_last_thirty_two_acts() {
     assert_eq!(lately[0], "Act 8");
     assert_eq!(lately[31], "Act 39");
 }
+
+#[test]
+fn the_same_act_from_the_same_place_would_repeat() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(moved("Tapped Pay"));
+    memory.arrive(1);
+    assert!(memory.would_repeat("Tapped Pay"));
+    assert!(
+        !memory.would_repeat("Tapped Back"),
+        "another act is not a repeat"
+    );
+}
+
+#[test]
+fn the_same_act_from_another_place_would_not_repeat() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(moved("Tapped Pay"));
+    memory.arrive(2);
+    assert!(!memory.would_repeat("Tapped Pay"));
+}
+
+#[test]
+fn the_same_act_from_the_same_place_would_not_repeat_after_it_was_refused() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::Acted {
+        did: "Tapped Unstar",
+        refused: true,
+        moved: false,
+        said: None,
+    });
+    memory.arrive(1);
+    assert!(!memory.would_repeat("Tapped Unstar"));
+}
+
+#[test]
+fn a_repeat_waited_out_would_still_be_one() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Pay"));
+    memory.arrive(1);
+    memory.end(Ended::WaitedInstead { did: "Tapped Pay" });
+    memory.arrive(1);
+    assert!(memory.would_repeat("Tapped Pay"));
+}
+
+#[test]
+fn putting_away_a_keyboard_that_was_already_away_counts_as_sent() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::KeyboardAway {
+        did: "Put the keyboard away",
+    });
+    memory.arrive(1);
+    assert!(memory.would_repeat("Put the keyboard away"));
+}

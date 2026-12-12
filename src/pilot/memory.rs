@@ -297,6 +297,25 @@ impl Memory {
         &self.lately
     }
 
+    /// Whether doing `did` now would be the same act from the same place as
+    /// the last one sent.
+    ///
+    /// The one move that cannot help: the screen is the same, so the
+    /// judgement is the same, so the act is the same. On a commit button
+    /// backed by a network call each repeat may restart the work being
+    /// waited for — and waiting is never harmful. Measured on a transfer
+    /// form: Continue tapped five times while the app validated, the run
+    /// stopped for want of progress, and the summary arrived moments later.
+    ///
+    /// A command the device refused was never sent, so it is not repeated by
+    /// choosing it again.
+    #[must_use]
+    pub fn would_repeat(&self, did: &str) -> bool {
+        self.last_sent
+            .as_ref()
+            .is_some_and(|(place, sent)| *place == self.here && sent == did)
+    }
+
     /// Remember an act as done, whatever came of it.
     fn did(&mut self, did: &str) {
         self.repeating = if self.last_did.as_deref() == Some(did) {

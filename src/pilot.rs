@@ -1451,8 +1451,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             if self.types {
                 catalog = catalog.accepting_text();
             }
-            let here = snapshot.place();
-            let arrival = memory.arrive(here);
+            let arrival = memory.arrive(snapshot.place());
             // Copied rather than borrowed: this step's own action joins the
             // history below, and what was shown to the judge is what the
             // escalation and the report must show too.
@@ -1915,19 +1914,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             let refused = match resolved {
                 Reached::Command(command) => {
                     let acting = std::time::Instant::now();
-                    // The same action from the same screen, chosen again, is
-                    // the one move that cannot help: the screen is the same,
-                    // so the judgement is the same, so the action is the
-                    // same.
-                    // On a commit button backed by a network call each
-                    // repeat may restart the work being waited for — and
-                    // waiting is never harmful.
-                    //
-                    // Measured on a transfer form: Continue tapped five
-                    // times while the app validated, the run stopped for
-                    // want of progress, and the summary arrived moments
-                    // later.
-                    if memory.last_sent.as_ref() == Some(&(here, did.clone())) {
+                    // The same act from the same screen is waited out rather
+                    // than sent again.
+                    if memory.would_repeat(&did) {
                         self.device
                             .perform(&Command::Settle)
                             .map_err(RunError::Device)?;
