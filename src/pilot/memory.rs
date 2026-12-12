@@ -11,7 +11,7 @@
 pub struct Memory {
     /// What the judge is told the last step did, with any notes about how it
     /// went.
-    pub(super) previous: Option<String>,
+    previous: Option<String>,
     /// What the run has done lately, oldest first. One step of memory is
     /// enough to tell an action that worked from one that did not; it is not
     /// enough to place yourself in a sequence. Entering a PIN on a pad of
@@ -19,41 +19,41 @@ pub struct Memory {
     /// count the screen reports, and the derivation gets longer as the
     /// sequence goes on — measured, the row confidence fell from 0.95 to 0.14
     /// across six digits while the operation stayed above 0.92 throughout.
-    pub(super) lately: Vec<String>,
+    lately: Vec<String>,
     /// How many actions in a row have left the screen exactly as it was.
-    pub(super) ineffective: u32,
+    ineffective: u32,
     /// Whether the screen has already been looked at again, before asking,
     /// since the last action that seemed to change nothing.
-    pub(super) looked_again: bool,
+    looked_again: bool,
     /// How many keys of a sequence have been pressed on the keypad now
     /// showing.
-    pub(super) entered: usize,
+    entered: usize,
     /// Whether the last action was seen to move the screen, so this step may
     /// be reading it on its way somewhere.
-    pub(super) just_moved: bool,
+    just_moved: bool,
     /// Set when actions keep changing nothing: the next step is then an
     /// impasse, put to a second opinion before the run gives up.
-    pub(super) stalled: Option<u32>,
+    stalled: Option<u32>,
     /// The screens this run has judged, newest last. Two screens can take
     /// turns for ever without either one repeating an action against an
     /// unchanged screen, so the guard against standing still never fires:
     /// tap, half-rendered screen, back, the screen just left, tap again.
     /// Knowing it has been here before is what makes waiting the obvious move
     /// rather than tapping again.
-    pub(super) visited: Vec<u64>,
+    visited: Vec<u64>,
     /// How many times in a row the same thing has been done. Counted by what
     /// the action was, not by whether the screen moved: a form still
     /// validating swallows the tap on its commit button and changes anyway —
     /// reformatting the amount, filling in the payee it has just looked up —
     /// so the guard against standing still never fires while the button is
     /// pressed over and over.
-    pub(super) repeating: u32,
+    repeating: u32,
     /// The last action on its own, apart from `previous`. They start the
     /// same, but `previous` is prose for the judge and gets a note appended
     /// when the screen did not move — comparing against that makes an action
     /// look new the moment it stops working, which is exactly when the
     /// repetition matters.
-    pub(super) last_did: Option<String>,
+    last_did: Option<String>,
     /// What was last done, and the screen it was done from. Both, because the
     /// same action from the same place is the repeat worth catching — a form
     /// that reformats what it was given changes enough to look like movement
@@ -63,9 +63,9 @@ pub struct Memory {
     /// What was done rather than the command carrying it out: a command holds
     /// a point, so a button that shifts by a pixel between readings makes two
     /// taps on the same button look like two different acts.
-    pub(super) last_sent: Option<(u64, String)>,
+    last_sent: Option<(u64, String)>,
     /// The place the run arrived at this step.
-    pub(super) here: u64,
+    here: u64,
 }
 
 /// What the memory says about a screen the run has just read.
@@ -85,6 +85,21 @@ pub struct Arrival {
     /// Whether the last act was seen to move the screen, so this one may be
     /// read on its way somewhere.
     pub had_just_moved: bool,
+}
+
+/// What a tap did to a keypad's sequence of keys.
+///
+/// Told rather than worked out here, because working it out needs the keys,
+/// and the keys of a secret PIN stay where they are zeroized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Key {
+    /// The next key of the sequence.
+    Next,
+    /// The pad's delete key.
+    Delete,
+    /// Anything else, including an act that was not a tap.
+    Other,
 }
 
 /// How a step ended, as far as the run's memory goes.
@@ -135,6 +150,8 @@ pub enum Ended<'a> {
         moved: bool,
         /// What the device saw the command do, when it can say.
         said: Option<&'a str>,
+        /// What the act did to a keypad's sequence, if anything.
+        key: Key,
     },
 }
 
@@ -158,12 +175,18 @@ impl Memory {
     /// one flow went unrecognised.
     pub const MEMORY: usize = 32;
 
-    /// Arrive at a screen just read, at `place` (its [`Snapshot::place`]).
+    /// Arrive at a screen just read, at `place` (its [`Snapshot::place`]),
+    /// with or without the keypad of a sequence of keys being entered.
     ///
-    /// Once per step, before anything about the step is judged.
+    /// Once per step, before anything about the step is judged. A pad that
+    /// has left the screen has been submitted, or cleared by whatever
+    /// replaced it, so the next one starts from nothing.
     ///
     /// [`Snapshot::place`]: crate::snapshot::Snapshot::place
-    pub fn arrive(&mut self, place: u64) -> Arrival {
+    pub fn arrive(&mut self, place: u64, keypad_here: bool) -> Arrival {
+        if !keypad_here {
+            self.entered = 0;
+        }
         self.here = place;
         let seen_before = self
             .visited
@@ -258,7 +281,13 @@ impl Memory {
                 refused,
                 moved,
                 said,
+                key,
             } => {
+                match key {
+                    Key::Next => self.entered += 1,
+                    Key::Delete => self.entered = self.entered.saturating_sub(1),
+                    Key::Other => {}
+                }
                 self.did(did);
                 // A command the device refused was never made: choosing it
                 // again is not a repeat. Measured on GitHub: Unstar was
@@ -289,6 +318,13 @@ impl Memory {
     #[must_use]
     pub fn previous(&self) -> Option<&str> {
         self.previous.as_deref()
+    }
+
+    /// How many keys of a sequence have been pressed on the keypad now
+    /// showing.
+    #[must_use]
+    pub fn entered(&self) -> usize {
+        self.entered
     }
 
     /// What the run has done lately, oldest first, without notes.

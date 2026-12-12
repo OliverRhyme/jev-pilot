@@ -15,7 +15,7 @@ use crate::secret::{Name, NameError, Resolve, SecretValue, Typed, TypingError};
 use crate::snapshot::{Bounds, Dialog, Element, ElementRef, Snapshot, TapError};
 use crate::step::{StepAnswers, StepQuestions};
 use core::fmt;
-use memory::{Ended, Memory};
+use memory::{Ended, Key, Memory};
 use zeroize::{Zeroize as _, Zeroizing};
 
 pub mod memory;
@@ -1451,15 +1451,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             if self.types {
                 catalog = catalog.accepting_text();
             }
-            let arrival = memory.arrive(snapshot.place());
-            // Copied rather than borrowed: this step's own action joins the
-            // history below, and what was shown to the judge is what the
-            // escalation and the report must show too.
-            let so_far = memory.lately().to_vec();
-            let previous = memory.previous().map(ToOwned::to_owned);
-            let recent: Vec<&str> = so_far.iter().map(String::as_str).collect();
-            // A pad that has left the screen has been submitted, or cleared by
-            // whatever replaced it; the next one starts from nothing.
             // A secret PIN is looked up once its pad is on screen and not
             // before: a provider's code may only exist by then.
             if self.keys.is_empty()
@@ -1479,10 +1470,14 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     .keys
                     .iter()
                     .all(|key| catalog.rows().any(|(_, text)| text.trim() == &**key));
-            if !keypad_here {
-                memory.entered = 0;
-            }
-            let sequence = sequence_on(&self.keys, memory.entered, &catalog).map(|named| {
+            let arrival = memory.arrive(snapshot.place(), keypad_here);
+            // Copied rather than borrowed: this step's own action joins the
+            // history below, and what was shown to the judge is what the
+            // escalation and the report must show too.
+            let so_far = memory.lately().to_vec();
+            let recent: Vec<&str> = so_far.iter().map(String::as_str).collect();
+            let previous = memory.previous().map(ToOwned::to_owned);
+            let sequence = sequence_on(&self.keys, memory.entered(), &catalog).map(|named| {
                 if hidden {
                     // Counted, never named: the keys of a secret PIN are not
                     // the model's to know.
@@ -1490,8 +1485,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         "entering": "a PIN that is kept secret, so its keys are not named. \
                                      When the next key is due, tap any key of the pad: \
                                      the run presses the right one itself",
-                        "entered_so_far": memory.entered,
-                        "keys_left": self.keys.len().saturating_sub(memory.entered),
+                        "entered_so_far": memory.entered(),
+                        "keys_left": self.keys.len().saturating_sub(memory.entered()),
                     })
                 } else {
                     named
@@ -1851,7 +1846,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         .is_ok_and(|pressed| is_digit_key(&pressed.label));
                     let target =
                         self.keys
-                            .get(memory.entered)
+                            .get(memory.entered())
                             .filter(|_| on_pad)
                             .and_then(|next| {
                                 snapshot
@@ -1866,7 +1861,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         Some(key) => {
                             self.secret_shown = Some(format!(
                                 "Pressed key {} of {} of {}",
-                                memory.entered + 1,
+                                memory.entered() + 1,
                                 self.keys.len(),
                                 name.shown()
                             ));
@@ -1942,19 +1937,22 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     if !refused {
                         self.acted = self.acted.saturating_add(1);
                     }
-                    if let Act::Tap(row) = &act
-                        && let Ok(pressed) = snapshot.resolve(*row)
-                    {
-                        if self
-                            .keys
-                            .get(memory.entered)
-                            .is_some_and(|key| pressed.label.trim() == &**key)
-                        {
-                            memory.entered += 1;
-                        } else if deletes(&pressed.label) {
-                            memory.entered = memory.entered.saturating_sub(1);
-                        }
-                    }
+                    let key = match &act {
+                        Act::Tap(row) => snapshot.resolve(*row).map_or(Key::Other, |pressed| {
+                            if self
+                                .keys
+                                .get(memory.entered())
+                                .is_some_and(|key| pressed.label.trim() == &**key)
+                            {
+                                Key::Next
+                            } else if deletes(&pressed.label) {
+                                Key::Delete
+                            } else {
+                                Key::Other
+                            }
+                        }),
+                        _ => Key::Other,
+                    };
                     // An action and its effect are not the same instant. Read
                     // straight after acting and the screen is still the one
                     // acted on, so the next judgement is made about the past —
@@ -1986,6 +1984,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         refused,
                         moved,
                         said: self.outcome.as_deref(),
+                        key,
                     });
                     refused
                 }
