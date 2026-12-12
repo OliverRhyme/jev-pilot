@@ -165,7 +165,10 @@ screen, and the loop does not know which it is driving.
   maps to `--browser extension --sites-only`. Stopping a run kills its process, so the
   server then removes the fresh profile and browser it left (`launch::reap_run`). `start_run` and
   `answer_run` block for up to about 45s and return the run's question, its ending, or "still
-  working". The server does not use sampling (see the README for why).
+  working". A run that exits without printing an ending is reported over, with the end of its log.
+  A finished run stays known to `run_status` until the next run on its target starts or it is
+  stopped. `start_run` reads its command line with `cli::parse` first, so what the run would
+  refuse is refused before anything starts. The server does not use sampling (see the README for why).
 - **`secret`**: secret references. `secret:<name>` wherever words are typed (`--text`, `--keys`,
   an answer's text) is looked up when typed, through the `Resolve` seam: the `Store` (the macOS
   Keychain behind the `keychain` feature; `MemoryStore` in tests) first, then a provider command

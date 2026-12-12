@@ -1480,6 +1480,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // Filled in as the step goes: zero until the act, since a step
             // that touches nothing settles nothing.
             let mut settled_ms = 0_u64;
+            // Whether the device refused this step's command, so it was never
+            // made and the step is recorded as not having acted.
+            let mut refused = false;
             self.outcome = None;
             self.secret_shown = None;
             let mut snapshot = self.device.observe().map_err(RunError::Device)?;
@@ -1714,6 +1717,25 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 previous = Some(format!(
                     "Judged the goal met, but that was rejected: {unmet:?} was not true"
                 ));
+                // Reported like any other step, so the transcript has every
+                // step's number and shows why the run carried on.
+                self.report(
+                    index,
+                    &snapshot,
+                    &answers,
+                    None,
+                    Went {
+                        repeating: repeated,
+                        acted: false,
+                    },
+                    Spent {
+                        read_ms,
+                        step_ms: elapsed_ms(began),
+                        waited_ms: waited.get(),
+                        judged_ms,
+                        settled_ms,
+                    },
+                );
                 continue;
             }
             if !blind && reached == Progress::Achieved {
@@ -2268,7 +2290,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // Measured on GitHub: Unstar was refused once, and the
                     // guard against repeating turned the next two tries into
                     // waits, so it was never pressed.
-                    if self.device.refused() {
+                    refused = self.device.refused();
+                    if refused {
                         last_sent = None;
                     } else {
                         self.acted = self.acted.saturating_add(1);
@@ -2383,7 +2406,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 Some(&act),
                 Went {
                     repeating: repeated,
-                    acted: true,
+                    acted: !refused,
                 },
                 Spent {
                     read_ms,

@@ -843,6 +843,49 @@ fn a_press_on_a_covered_row_refuses_and_names_what_covers_it() {
     );
 }
 
+/// A tap refused at click time was never made, whatever the page did while
+/// the run waited. A navigation seen in that time replaced the refusal in the
+/// outcome, so the judge was told the tap navigated while the run treated it
+/// as refused.
+#[test]
+fn a_refused_tap_stays_refused_whatever_the_page_did_meanwhile() {
+    let (script, mut engine) = engine_after_read();
+    script.on("Page.getFrameTree", signup::load("frame-tree"));
+    script.on("DOM.getNodeForLocation", json!({"backendNodeId": 90}));
+    script.on("DOM.resolveNode", json!({"object": {"objectId": "row"}}));
+    script.on("DOM.resolveNode", json!({"object": {"objectId": "hit"}}));
+    script.answer(
+        "Runtime.callFunctionOn",
+        Answer::ThenEvents(
+            Box::new(Answer::Result(
+                json!({"result": {"type": "object", "value": {"inside": false, "what": "div \u{201c}Accept all\u{201d}"}}}),
+            )),
+            vec![
+                json!({"method": "Page.frameNavigated", "params": {"frame": {"id": signup::MAIN_FRAME, "loaderId": "L2", "url": "https://example.test/next"}}, "sessionId": SESSION}),
+                json!({"method": "Page.loadEventFired", "params": {"timestamp": 1.0}, "sessionId": SESSION}),
+            ],
+        ),
+    );
+    script.on(
+        "Page.createIsolatedWorld",
+        json!({"executionContextId": 42}),
+    );
+    script_settle(&script, 3);
+
+    engine
+        .perform(&BrowserCommand::Press {
+            at: Point { x: 120, y: 19 },
+            node: email(),
+        })
+        .expect("a refused click is not an error");
+
+    assert!(engine.refused());
+    assert_eq!(
+        engine.outcome(),
+        Some("the tap was not made: div \u{201c}Accept all\u{201d} covers it")
+    );
+}
+
 /// Chrome's replies when a row read from the page has been replaced by an
 /// identical copy before it is clicked, as GitHub re-renders its star button
 /// once a star lands. Recorded by `tests/fixtures/cdp/replaced/record.mjs`.

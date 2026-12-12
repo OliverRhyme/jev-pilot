@@ -2381,3 +2381,32 @@ fn a_refused_action_chosen_again_is_tried_again() {
         "a refused tap is not an action taken"
     );
 }
+
+/// A refused tap was never made, so its step is recorded as not having acted.
+/// It was recorded as acted, and a transcript could tell only from the
+/// outcome's wording.
+#[test]
+fn a_refused_step_is_recorded_as_not_acted() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&seen);
+    let mut pilot = Pilot::new(
+        RefusesFirstTap::default(),
+        Scripted::new(vec![
+            answer("tap", Some("A1"), 0.9, 0.2),
+            answer("tap", Some("A1"), 0.9, 0.2),
+            answer("done", None, 0.99, 0.97),
+        ]),
+        &Android,
+    )
+    .watching(move |step| log.borrow_mut().push(step.acted));
+
+    pilot
+        .pursue("Unstar the repository")
+        .expect("the run completes");
+
+    assert_eq!(
+        seen.borrow()[..2],
+        [false, true],
+        "the refused tap did not act; the second did"
+    );
+}

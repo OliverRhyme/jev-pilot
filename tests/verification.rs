@@ -351,3 +351,22 @@ fn a_run_is_not_finished_while_any_criterion_is_unconfirmed() {
         "the first step had a criterion unconfirmed and had to go on",
     );
 }
+
+/// Every step is in the record, including one whose verdict was refused. The
+/// step that judged the goal met and was turned down by a check wrote nothing,
+/// so the transcript skipped its number, and the reason the run carried on
+/// was nowhere in it.
+#[test]
+fn a_refused_verdict_is_still_a_step_in_the_record() {
+    let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+    let log = std::rc::Rc::clone(&seen);
+    let judge = Scripted::new(vec![verdict(0.03), verdict(0.97)]);
+    let mut pilot = Pilot::new(Fake::default(), judge, &Android)
+        .confirming(["The thing playing is a full video, not a Short"])
+        .watching(move |step| log.borrow_mut().push((step.index, step.acted)));
+
+    let ending = pilot.pursue("Play a video").expect("completes");
+
+    assert_eq!(ending, Ending::Finished(Outcome::Achieved));
+    assert_eq!(seen.borrow().as_slice(), [(1, false), (2, false)]);
+}

@@ -786,8 +786,11 @@ mod web {
     /// A browser session: the device a run drives, and the browser this run
     /// started, if it started one.
     ///
-    /// The fields drop in order, so the engine lets go of its tab before the
-    /// browser it is in is reaped and its profile removed.
+    /// Dropping it asks a fresh browser to close through the engine, then
+    /// reaps that browser and removes its profile, and only after that do the
+    /// fields drop and the engine let go of its tab, which has gone with its
+    /// browser by then. An attach or extension run has no fresh browser, and
+    /// the engine only lets go.
     pub struct Session {
         device: BrowserDevice<CdpEngine<AnyWire>>,
         fresh: Started,
