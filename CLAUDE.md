@@ -86,7 +86,12 @@ screen, and the loop does not know which it is driving.
 - **`pilot`**: the synchronous loop. `Judge` is the seam that tests script. `Escalate` is where
   impasses go. An escalation answers with an index into the same catalog Jev saw and can never
   build an action of its own. Asking Jev again about an unchanged screen is pointless, because it
-  gives the same distribution.
+  gives the same distribution. What a run remembers of its own progress (where it has been, what
+  it did, how many acts in a row changed nothing, how far a keypad has got, and the words the
+  judge is told about the last step) is `pilot::memory::Memory`: `pursue` tells it `arrive` and
+  `end(Ended)` once per step and asks it pure questions (`would_repeat`, `patience`,
+  `may_scroll`, `look_again`), and `tests/memory.rs` tests it with no device or judge. The
+  keys of a PIN stay in `Pilot`, zeroized; the memory holds only the count.
 - **`platform`**: `Platform` covers only hierarchy parsing and the system gestures available. The
   Android reader is verified on a Pixel 8 Pro. The iOS reader has never run on hardware, and its
   fixture was written by hand.
