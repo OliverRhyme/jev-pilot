@@ -345,13 +345,14 @@ impl Desk {
                 }
                 record
             }
+            Closing::Failed(why) => serde_json::json!({ "failed": why.to_string() }),
         };
         let _ = std::fs::write(self.dir.join(ENDING), record.to_string());
     }
 }
 
 /// How a run left its desk.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 #[non_exhaustive]
 pub enum Closing<'a> {
     /// The loop reached an ending.
@@ -361,6 +362,24 @@ pub enum Closing<'a> {
         /// How many actions the run carried out on the way.
         actions: u32,
     },
+    /// The run could not be carried on, for this reason.
+    ///
+    /// A failure is an ending too, as far as whatever is answering can tell:
+    /// the run will ask nothing more, and the reason is what it needs to hear.
+    Failed(&'a dyn core::fmt::Display),
+}
+
+impl core::fmt::Debug for Closing<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ended { ending, actions } => f
+                .debug_struct("Ended")
+                .field("ending", ending)
+                .field("actions", actions)
+                .finish(),
+            Self::Failed(why) => f.debug_tuple("Failed").field(&why.to_string()).finish(),
+        }
+    }
 }
 
 impl Closing<'_> {
@@ -376,7 +395,7 @@ impl Closing<'_> {
                 ending: Ending::Finished(crate::act::Outcome::Achieved),
                 actions: 0,
             } => Some("nothing was done; the goal already held on the screen the run started on"),
-            Self::Ended { .. } => None,
+            Self::Ended { .. } | Self::Failed(_) => None,
         }
     }
 }
@@ -463,6 +482,7 @@ impl Attendant {
             ("ending", "ending : "),
             ("actions", "actions: "),
             ("note", "note   : "),
+            ("failed", "failed : "),
         ] {
             match record.get(key) {
                 Some(serde_json::Value::String(text)) => {

@@ -772,3 +772,31 @@ fn a_fresh_desk_holds_nothing_of_an_earlier_run() {
     );
     assert_eq!(attendant.dir(), dir.as_path());
 }
+
+/// A run that fails (its device went away, the judge could not be reached,
+/// nobody answered its question) writes down why, so whatever is answering
+/// hears that it is over and why rather than waiting on a run that is gone.
+#[test]
+fn a_run_that_fails_leaves_an_ending_that_says_why() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-failed");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let desk = Desk::at(dir.clone(), typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+
+    desk.close(&Closing::Failed(&"escalation: nobody answered within 300s"));
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["failed"], "escalation: nobody answered within 300s");
+    let DeskState::Over(how) = attendant.standing() else {
+        panic!("a failed run is over");
+    };
+    assert!(
+        how.contains("failed : escalation: nobody answered within 300s"),
+        "{how}"
+    );
+}

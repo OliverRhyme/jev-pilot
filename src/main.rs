@@ -525,7 +525,15 @@ where
             recording.record(step);
         });
 
-    let ending = pilot.pursue(goal)?;
+    let ending = match pilot.pursue(goal) {
+        Ok(ending) => ending,
+        // Written down before the error goes up and the process exits, so
+        // whatever is answering from outside hears why the run is over.
+        Err(error) => {
+            desk.close(&Closing::Failed(&error));
+            return Err(error.into());
+        }
+    };
     let closing = Closing::Ended {
         ending: &ending,
         actions: pilot.actions_taken(),

@@ -975,3 +975,28 @@ fn a_field_name_holding_an_equals_sign_is_refused_not_split() {
 
     assert!(said.contains("a=b"), "{said}");
 }
+
+/// A run that failed and said why on its desk is reported with that reason,
+/// not with whatever its log happens to end on.
+#[tokio::test]
+async fn a_failed_run_is_reported_with_the_reason_it_left() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("failed");
+    std::fs::write(desk.dir().join("run.log"), "step 4  9 rows\n").expect("a log");
+    the_run_at(&desk).close(&Closing::Failed(&"device: the phone went away"));
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let Waited::Ended(how) =
+        until_it_wants_something(&desk, std::time::Duration::from_secs(1), None, || {
+            Some(status)
+        })
+        .await
+    else {
+        panic!("a failed run is over");
+    };
+
+    assert!(how.contains("the phone went away"), "{how}");
+}
