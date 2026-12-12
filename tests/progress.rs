@@ -5,6 +5,7 @@ use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Progress;
 use jev_pilot::pilot::{Ending, Judge, Pilot, StepReport};
 use jev_pilot::platform::Android;
+use jev_pilot::platform::Platform;
 use jev_pilot::snapshot::Snapshot;
 use jev_pilot::step::{StepAnswers, StepQuestions};
 use std::cell::RefCell;
@@ -19,6 +20,9 @@ struct Fake {
 
 impl Device for Fake {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android.parse_hierarchy(SETTINGS).expect("fixture parses"))
     }
@@ -152,6 +156,9 @@ struct PinPad;
 
 impl Device for PinPad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))

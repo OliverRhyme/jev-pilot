@@ -5,6 +5,7 @@ use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Criterion;
 use jev_pilot::pilot::{Ending, Judge, Pilot};
 use jev_pilot::platform::Android;
+use jev_pilot::platform::Platform;
 use jev_pilot::snapshot::Snapshot;
 use jev_pilot::step::{StepAnswers, StepQuestions};
 use std::cell::RefCell;
@@ -19,6 +20,9 @@ struct Fake {
 
 impl Device for Fake {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android.parse_hierarchy(SETTINGS).expect("fixture parses"))
     }
@@ -157,6 +161,9 @@ fn a_verdict_on_an_empty_screen_is_not_accepted() {
     struct Blank;
     impl Device for Blank {
         type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             Ok(Snapshot::new(Vec::new()).expect("an empty screen"))
         }

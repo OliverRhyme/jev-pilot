@@ -688,6 +688,26 @@ fn a_refused_tap_is_reported_as_refused_whatever_else_the_page_did() {
     );
 }
 
+/// A browser says itself what it can be told to do, so a run in one is never
+/// offered a phone's gestures.
+#[test]
+fn a_browser_device_offers_no_phone_gesture() {
+    use jev_pilot::act::Operation;
+
+    let device = BrowserDevice::new(FakeEngine::default());
+    let offered = device.platform().operations();
+
+    assert_eq!(device.platform().name(), "Browser");
+    for phone_only in [
+        Operation::Home,
+        Operation::AppSwitcher,
+        Operation::LongPress,
+        Operation::CloseKeyboard,
+    ] {
+        assert!(!offered.contains(&phone_only), "{phone_only:?} is offered");
+    }
+}
+
 #[test]
 fn a_command_the_engine_has_nothing_to_say_about_is_done() {
     let mut device = BrowserDevice::new(FakeEngine::default());
@@ -1344,6 +1364,24 @@ fn a_session_passes_on_what_a_command_did_and_that_it_was_refused() {
         performed,
         Performed::Refused("the tap was not made: the row is not one this browser read".into())
     );
+}
+
+/// A session wraps a browser device, and answers for it.
+#[test]
+fn a_session_is_a_browser() {
+    let script = Script::new();
+    chrome(&script);
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..attach_mode(false)
+    };
+    let session = attached(&script)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+
+    assert_eq!(session.platform().name(), "Browser");
 }
 
 /// The run's header names the tab it drives.

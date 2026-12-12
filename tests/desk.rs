@@ -135,6 +135,7 @@ fn words_given_with_an_answer_are_the_words_typed() {
         use jev_pilot::device::{Command, Device, Performed};
         use jev_pilot::pilot::{Impasse, Judge, Pilot, Writing};
         use jev_pilot::platform::Android;
+        use jev_pilot::platform::Platform;
         use jev_pilot::snapshot::{Bounds, Element, Snapshot};
         use jev_pilot::step::{StepAnswers, StepQuestions};
         use std::rc::Rc;
@@ -142,6 +143,9 @@ fn words_given_with_an_answer_are_the_words_typed() {
         struct Form(Vec<Command>);
         impl Device for Form {
             type Error = std::convert::Infallible;
+            fn platform(&self) -> &dyn Platform {
+                &Android
+            }
             fn observe(&mut self) -> Result<Snapshot, Self::Error> {
                 Ok(Snapshot::new(vec![Element {
                     label: "Amount".into(),
@@ -374,6 +378,9 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     struct Page(Vec<Command>);
     impl Device for Page {
         type Error = std::convert::Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Web
+        }
         fn observe(&mut self) -> Result<Snapshot, Self::Error> {
             let rows = ["Save", "Cancel"]
                 .iter()

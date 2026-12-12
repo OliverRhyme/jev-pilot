@@ -120,6 +120,9 @@ fn first_request(
 
     impl jev_pilot::device::Device for Page<'_> {
         type Error = core::convert::Infallible;
+        fn platform(&self) -> &dyn jev_pilot::Platform {
+            &self.browser
+        }
 
         fn observe(&mut self) -> Result<Snapshot, Self::Error> {
             Ok(self.browser.snapshot_from(self.read))

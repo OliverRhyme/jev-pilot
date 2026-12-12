@@ -5,6 +5,7 @@ use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::judgment::Confidence;
 use jev_pilot::pilot::{Ending, Judge, Pilot};
 use jev_pilot::platform::Android;
+use jev_pilot::platform::Platform;
 use jev_pilot::snapshot::Snapshot;
 use jev_pilot::step::{StepAnswers, StepQuestions};
 use std::convert::Infallible;
@@ -25,6 +26,9 @@ struct Fake {
 
 impl Device for Fake {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let mut screen = Android.parse_hierarchy(SETTINGS).expect("fixture parses");
         if !self.inert {
@@ -342,6 +346,9 @@ struct Wandered {
 
 impl Device for Wandered {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let raw = if self.performed.is_empty() {
             SETTINGS
@@ -433,6 +440,9 @@ struct Arrived {
 
 impl Device for Arrived {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let raw = if self.performed.is_empty() {
             LAUNCHER
@@ -539,6 +549,9 @@ struct PinPad;
 
 impl Device for PinPad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))
@@ -631,6 +644,9 @@ struct Oscillating {
 
 impl Device for Oscillating {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(if self.acts.is_multiple_of(2) {
             screen_of(&["Go Back", "Select a method"])
@@ -657,6 +673,9 @@ struct HalfBuilt {
 
 impl Device for HalfBuilt {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         if !self.acted {
             return Ok(screen_of(&["Go Back", "Select a method"]));
@@ -744,6 +763,9 @@ struct Validating {
 
 impl Device for Validating {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         // The amount is rewritten each time, so no two readings are alike and
         // nothing looks like standing still.
@@ -786,6 +808,9 @@ struct HalfFilled;
 
 impl Device for HalfFilled {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/disabled-continue.xml"))
@@ -840,6 +865,9 @@ struct Keypad {
 
 impl Device for Keypad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let counted = format!("{} of 3 entered", self.pressed);
         Ok(screen_of(&["one", "two", "three", &counted]))
@@ -895,6 +923,9 @@ struct Bouncing {
 
 impl Device for Bouncing {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.since_acting += 1;
         // The first reading after acting catches the screen it moved to.
@@ -953,6 +984,9 @@ struct SlowToDraw {
 
 impl Device for SlowToDraw {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         Ok(match self.reads {
@@ -1010,6 +1044,9 @@ struct Quietening {
 
 impl Device for Quietening {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         let rows: &[&str] = if self.acted {
@@ -1149,6 +1186,9 @@ struct Closing {
 
 impl Device for Closing {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         Ok(screen_of(&["Go Back", "Continue"]).with_keyboard_open(self.reads == 1))
@@ -1249,6 +1289,9 @@ struct Unfurling {
 
 impl Device for Unfurling {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         self.reads += 1;
         Ok(if self.reads == 1 {
@@ -1364,6 +1407,9 @@ struct Slow {
 
 impl Device for Slow {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let arrived = self.since_action.is_some_and(|reads| reads >= 4);
         if let Some(reads) = self.since_action.as_mut() {
@@ -1418,6 +1464,9 @@ struct DigitPad {
 
 impl Device for DigitPad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let count = format!("{} digits entered", self.entered);
         Ok(screen_of(&[
@@ -1527,6 +1576,9 @@ struct Reformatting {
 
 impl Device for Reformatting {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         use jev_pilot::snapshot::{Bounds, Element};
         self.reads += 1;
@@ -1668,6 +1720,9 @@ struct ResetLogin {
 
 impl Device for ResetLogin {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         use jev_pilot::snapshot::{Bounds, Element};
         let filled = !self.typed.is_empty();
@@ -1759,6 +1814,9 @@ struct ProtectedLogin(ResetLogin);
 
 impl Device for ProtectedLogin {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(self.0.observe()?.with_protected(vec![true, false]))
     }
@@ -1802,6 +1860,9 @@ struct LoggingIn;
 
 impl Device for LoggingIn {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(screen_of(&["Forgot your password?"])
             .offering_but_refusing(vec!["Logging in...".into()]))
@@ -1954,6 +2015,9 @@ mod browser {
 
     impl Device for Browser {
         type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Web
+        }
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             // The same screen read again is a fresh snapshot of it.
             let index = self.performed.len().min(self.screens.len() - 1);
@@ -2179,6 +2243,9 @@ mod browser {
         }
         impl Device for Pages {
             type Error = Infallible;
+            fn platform(&self) -> &dyn Platform {
+                &Web
+            }
             fn observe(&mut self) -> Result<Snapshot, Infallible> {
                 let shown = &self.screens[self.taps.min(self.screens.len() - 1)];
                 Ok(
@@ -2267,6 +2334,9 @@ struct Fetching {
 
 impl Device for Fetching {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let since = self
             .tapped
@@ -2333,6 +2403,9 @@ struct RefusesFirstTap {
 
 impl Device for RefusesFirstTap {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(screen_of(&["Unstar", "1 star"]))
     }

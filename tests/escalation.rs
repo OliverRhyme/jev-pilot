@@ -19,6 +19,9 @@ struct Fake {
 
 impl Device for Fake {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android.parse_hierarchy(SETTINGS).expect("fixture parses"))
     }
@@ -268,6 +271,9 @@ fn a_covered_row_is_an_impasse_rather_than_a_failure() {
     struct Covered;
     impl Device for Covered {
         type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             let at = |t, b| Element {
                 label: "row".into(),
@@ -333,6 +339,9 @@ struct PinPad;
 
 impl Device for PinPad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/pin-pad.xml"))
@@ -374,6 +383,9 @@ struct Typing;
 
 impl Device for Typing {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Android
             .parse_hierarchy(include_str!("fixtures/flutter-form.xml"))
@@ -434,6 +446,9 @@ struct BelowTheFold {
 
 impl Device for BelowTheFold {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         use jev_pilot::snapshot::{Bounds, Element};
 
@@ -596,6 +611,9 @@ fn a_covered_row_a_scroll_does_not_move_is_asked_about() {
     struct Pinned;
     impl Device for Pinned {
         type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             BelowTheFold::default().observe()
         }
@@ -807,6 +825,9 @@ mod web {
     pub struct Browser(pub Vec<Command>);
     impl Device for Browser {
         type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Web
+        }
         fn observe(&mut self) -> Result<Snapshot, Infallible> {
             let rows = ["Open", "Close", "Menu"]
                 .iter()

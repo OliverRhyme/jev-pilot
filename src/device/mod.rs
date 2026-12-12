@@ -20,6 +20,7 @@ pub mod host;
 pub mod link;
 
 use crate::act::{Act, DialogReply, Direction, Swipe, SystemAct};
+use crate::platform::Platform;
 use crate::snapshot::{NodeKey, Point, Snapshot, TabKey, TapError};
 
 /// A concrete instruction a device adapter can carry out.
@@ -219,6 +220,15 @@ impl Performed {
 pub trait Device {
     /// What can go wrong talking to this device.
     type Error: core::error::Error;
+
+    /// What this device is called and what it can be told to do.
+    ///
+    /// The device answers for its platform, rather than a caller pairing the
+    /// two, so a run cannot be given one device and another's gestures.
+    /// Required, not defaulted: a default would have to name a platform, and
+    /// an adapter that wraps another and forgot to pass this on would offer a
+    /// phone's Home button on a browser without a word.
+    fn platform(&self) -> &dyn Platform;
 
     /// Read the current screen.
     ///

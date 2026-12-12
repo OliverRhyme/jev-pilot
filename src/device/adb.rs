@@ -905,6 +905,10 @@ impl<H: Host> Drop for AdbDevice<H> {
 impl<H: Host> super::Device for AdbDevice<H> {
     type Error = AdbError;
 
+    fn platform(&self) -> &dyn crate::platform::Platform {
+        &crate::platform::Android
+    }
+
     /// Read the screen through whichever reader the link is on: see
     /// [`HelperLink::observe`].
     fn observe(&mut self) -> Result<crate::snapshot::Snapshot, Self::Error> {

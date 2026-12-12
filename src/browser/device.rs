@@ -8,6 +8,7 @@
 use crate::act::{DialogReply, SystemAct};
 use crate::browser::engine::{BrowserCommand, BrowserEngine, DialogAnswer};
 use crate::device::{Command, Device, Performed};
+use crate::platform::Platform;
 use crate::platform::browser::Browser;
 use crate::snapshot::Snapshot;
 
@@ -107,11 +108,6 @@ impl<E: BrowserEngine> BrowserDevice<E> {
     pub fn engine_mut(&mut self) -> &mut E {
         &mut self.engine
     }
-
-    /// The platform that reads the engine's pages.
-    pub fn platform(&self) -> &Browser {
-        &self.platform
-    }
 }
 
 impl<E: BrowserEngine> Device for BrowserDevice<E>
@@ -119,6 +115,10 @@ where
     E::Error: 'static,
 {
     type Error = BrowserDeviceError<E::Error>;
+
+    fn platform(&self) -> &dyn Platform {
+        &self.platform
+    }
 
     fn observe(&mut self) -> Result<Snapshot, Self::Error> {
         let read = self.engine.read().map_err(BrowserDeviceError::Engine)?;

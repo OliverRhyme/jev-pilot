@@ -5,6 +5,7 @@ use jev_pilot::act::Indecision;
 use jev_pilot::device::{Command, Device, Performed};
 use jev_pilot::pilot::{Ending, Impasse, Judge, Pilot, Resolution, StepReport, Writing};
 use jev_pilot::platform::Android;
+use jev_pilot::platform::Platform;
 use jev_pilot::secret::{
     self, MemoryStore, Name, Providers, Resolve, Resolver, SecretValue, Shape, Store, Typed,
 };
@@ -313,6 +314,9 @@ impl core::error::Error for Broke {}
 
 impl Device for Login {
     type Error = Broke;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Broke> {
         let field = |label: &str, top| Element {
             label: label.into(),
@@ -549,6 +553,9 @@ struct Dotted {
 
 impl Device for Dotted {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         Ok(Snapshot::new(vec![
             Element {
@@ -633,6 +640,9 @@ const PAD: [&str; 12] = [
 
 impl Device for Pad {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let mut rows: Vec<Element> = PAD
             .iter()
@@ -853,6 +863,9 @@ struct CodeForm {
 
 impl Device for CodeForm {
     type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
     fn observe(&mut self) -> Result<Snapshot, Infallible> {
         let holds = if self.typed.is_empty() { "" } else { "482913" };
         let mut xml = code_form(holds);
