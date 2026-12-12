@@ -167,6 +167,52 @@ fn keyed(snapshot: &Snapshot, handle: crate::snapshot::ElementRef) -> Option<Nod
     snapshot.node_key(handle).ok().flatten().cloned()
 }
 
+/// What came of a command the device accepted.
+///
+/// One value rather than separate questions asked after the command, because
+/// "refused" and "done, and here is what it did" are alternatives: a tap a
+/// browser refused at click time, on a page that then navigated anyway, was
+/// still never made, and the run has to hear the same story it acts on. A
+/// value returned by [`Device::perform`] also cannot be lost by an adapter that
+/// wraps another, as a separate method left to its default can.
+///
+/// An error is a different thing again: it ends the run, where a refusal is an
+/// outcome the run goes on from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Performed {
+    /// Carried out, with nothing to add to what the next reading shows.
+    Done,
+    /// Carried out, and the device saw what it did: a link that opened a new
+    /// tab, a dialog that appeared. The screen alone does not always say.
+    Said(Box<str>),
+    /// Never made: the device refused it when it came to making it, as a
+    /// browser refuses a tap on a row it finds covered or replaced, and why.
+    Refused(Box<str>),
+}
+
+impl Performed {
+    /// Whether the command was made at all.
+    ///
+    /// A refused command was never made, so choosing it again is not a
+    /// repeat, and it is not an action the run has taken.
+    #[must_use]
+    pub fn was_made(&self) -> bool {
+        !matches!(self, Self::Refused(_))
+    }
+
+    /// What the device said about the command, if anything: what it saw it
+    /// do, or why it refused. The pilot tells the judge, and records it in the
+    /// transcript.
+    #[must_use]
+    pub fn said(&self) -> Option<&str> {
+        match self {
+            Self::Done => None,
+            Self::Said(words) | Self::Refused(words) => Some(words),
+        }
+    }
+}
+
 /// A device the worker can observe and drive.
 ///
 /// Implemented by an adapter over `adb`, XCUITest, or a fake used in tests.
