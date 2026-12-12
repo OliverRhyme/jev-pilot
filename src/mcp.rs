@@ -42,6 +42,8 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::desk::{Answered, Attendant, DeskState};
+
 /// Which run a call is about, when more than one is going.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct Which {
@@ -331,7 +333,7 @@ impl Pilot {
         &self,
         mut line: Vec<String>,
         name: &str,
-    ) -> Result<(String, std::path::PathBuf), CallToolResult> {
+    ) -> Result<(String, Attendant), CallToolResult> {
         let Ok(mut sessions) = self.sessions.lock() else {
             return Err(refused(&poisoned()));
         };
@@ -345,20 +347,22 @@ impl Pilot {
         }
 
         let name = name.to_owned();
-        let desk = std::env::temp_dir().join(format!(
+        let desk = match Attendant::fresh(std::env::temp_dir().join(format!(
             "jev-pilot-mcp-{}",
             name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-        ));
-        if let Err(error) = fresh_desk(&desk) {
-            return Err(refused(&format!(
-                "could not make a desk for {name}: {error}"
-            )));
-        }
-        line = with_desk(line, &desk);
+        ))) {
+            Ok(desk) => desk,
+            Err(error) => {
+                return Err(refused(&format!(
+                    "could not make a desk for {name}: {error}"
+                )));
+            }
+        };
+        line = with_desk(line, desk.dir());
 
-        // Kept, because it is where the run says what it is doing and how it
-        // ended. Thrown away, a finished run could not say how it went.
-        let log = std::fs::File::create(desk.join("run.log"))
+        // Kept, because it is where the run says what it is doing, and the
+        // only account of a run that died before it could write its ending.
+        let log = std::fs::File::create(desk.dir().join(RUN_LOG))
             .and_then(|log| log.try_clone().map(|complaints| (log, complaints)));
         let Ok((log, complaints)) = log else {
             return Err(refused(&format!("could not keep a log for {name}")));
@@ -434,9 +438,9 @@ impl Pilot {
                 "an answer needs an operation, a target or some text; this one said nothing",
             ));
         };
-        // Read before the answer is written, so the question being replaced is
-        // known and cannot be handed back as a new one.
-        let (desk, asked) = match self.accept(&run, &answer) {
+        // The question being replaced is kept, so it cannot be handed back as
+        // a new one.
+        let (desk, answered) = match self.accept(&run, &answer) {
             Ok(both) => both,
             Err(said) => return Ok(said),
         };
@@ -445,7 +449,7 @@ impl Pilot {
         let exited = self.watch(&run);
         Ok(waited(
             &run,
-            until_it_wants_something(&desk, patience(), asked.as_deref(), exited).await,
+            until_it_wants_something(&desk, patience(), Some(&answered), exited).await,
         ))
     }
 
@@ -457,14 +461,13 @@ impl Pilot {
         &self,
         run: &str,
         answer: &serde_json::Value,
-    ) -> Result<(std::path::PathBuf, Option<String>), CallToolResult> {
+    ) -> Result<(Attendant, Answered), CallToolResult> {
         let Ok(mut sessions) = self.sessions.lock() else {
             return Err(refused(&poisoned()));
         };
-        let Some(desk) = sessions.desk_of(run) else {
+        let Some(desk) = sessions.desk_of(run).cloned() else {
             return Err(refused(&format!("no run on {run}")));
         };
-        let desk = desk.to_path_buf();
         // An answer to a run that has gone would sit on its desk until the
         // next run there read it as its own.
         if let Some(status) = sessions.exited(run) {
@@ -473,16 +476,12 @@ impl Pilot {
                 how_it_ended(&desk, Some(status)).unwrap_or_default()
             )));
         }
-        // Read before the answer is written: this is the question being
-        // answered, and waiting must not hand it back as a new one.
-        let asked = std::fs::read_to_string(desk.join("ask.json")).ok();
-        if let Err(error) = std::fs::write(desk.join("answer.json"), answer.to_string()) {
-            return Err(refused(&format!("could not answer {run}: {error}")));
+        match desk.answer(answer, || {
+            sessions.nudge(run);
+        }) {
+            Ok(answered) => Ok((desk, answered)),
+            Err(error) => Err(refused(&format!("could not answer {run}: {error}"))),
         }
-        // Written first, so the run finds the answer already there when it
-        // looks. A nudge that arrived first would send it to an empty desk.
-        sessions.nudge(run);
-        Ok((desk, asked))
     }
 
     /// End a run that is still going.
@@ -725,14 +724,12 @@ pub enum Waited {
 /// the call open until the run finished would trip a client's own timeout and
 /// lose the run behind it.
 ///
-/// `answered` is the question the caller has just replied to, when it has. A
-/// run clears its desk in its own time, so for a moment after an answer is
-/// written the question it answers is still lying there, and reporting it
-/// would have the caller answer the same impasse for ever.
+/// `answered` is what the caller has just replied to, when it has: the desk
+/// does not hand that question back as a new one.
 pub async fn until_it_wants_something(
-    desk: &std::path::Path,
+    desk: &Attendant,
     patience: std::time::Duration,
-    answered: Option<&str>,
+    answered: Option<&Answered>,
     mut exited: impl FnMut() -> Option<std::process::ExitStatus>,
 ) -> Waited {
     let deadline = std::time::Instant::now() + patience;
@@ -743,15 +740,10 @@ pub async fn until_it_wants_something(
         if let Some(status) = exited() {
             return Waited::Ended(how_it_ended(desk, Some(status)).unwrap_or_default());
         }
-        // `ask.json` is written when a run stops to ask and taken away once it
-        // has been answered, so its being there is the question.
-        if let Ok(question) = std::fs::read_to_string(desk.join("ask.json"))
-            && answered != Some(question.as_str())
-        {
-            return Waited::Asking(question);
-        }
-        if let Some(how) = ended(desk) {
-            return Waited::Ended(how);
+        match answered.map_or_else(|| desk.standing(), |answered| desk.standing_after(answered)) {
+            DeskState::Asking(question) => return Waited::Asking(question),
+            DeskState::Over(how) => return Waited::Ended(how),
+            DeskState::Working => (),
         }
         if std::time::Instant::now() >= deadline {
             return Waited::StillGoing;
@@ -760,43 +752,38 @@ pub async fn until_it_wants_something(
     }
 }
 
-/// How a run ended, if it has: the ending it printed, or, for a process that
-/// is gone without printing one, its exit and the last of what it said.
+/// How a run ended, if it has: the ending it left on its desk, or, for a
+/// process that is gone without leaving one, its exit and the last of what it
+/// said.
 ///
 /// A run refused by the command line, one whose device or browser could not
-/// be reached, and one that failed mid-way all exit without an ending line,
-/// and the reason is in their last words.
-fn how_it_ended(
-    desk: &std::path::Path,
-    exited: Option<std::process::ExitStatus>,
-) -> Option<String> {
-    ended(desk).or_else(|| {
-        exited.map(|status| {
-            let said = std::fs::read_to_string(desk.join("run.log")).unwrap_or_default();
-            let lines: Vec<&str> = said.lines().collect();
-            let tail = lines[lines.len().saturating_sub(LAST_WORDS)..].join("\n");
-            let tail = if tail.trim().is_empty() {
-                "(it said nothing)".to_owned()
-            } else {
-                tail
-            };
-            format!("it stopped without finishing ({status}). The last of what it said:\n{tail}")
-        })
+/// be reached, and one that was killed all exit before they can write an
+/// ending, and the reason is in their last words.
+fn how_it_ended(desk: &Attendant, exited: Option<std::process::ExitStatus>) -> Option<String> {
+    if let DeskState::Over(how) = desk.standing() {
+        return Some(how);
+    }
+    exited.map(|status| {
+        let said = std::fs::read_to_string(desk.dir().join(RUN_LOG)).unwrap_or_default();
+        let lines: Vec<&str> = said.lines().collect();
+        let tail = lines[lines.len().saturating_sub(LAST_WORDS)..].join("\n");
+        let tail = if tail.trim().is_empty() {
+            "(it said nothing)".to_owned()
+        } else {
+            tail
+        };
+        format!("it stopped without finishing ({status}). The last of what it said:\n{tail}")
     })
 }
 
 /// How many lines of a dead run's log are shown.
 const LAST_WORDS: usize = 20;
 
-/// How a run ended, if it has.
+/// What a run the server started said, beside its desk.
 ///
-/// Read from what the run itself printed. The line is the last thing it says
-/// and the only place the ending is written down.
-fn ended(desk: &std::path::Path) -> Option<String> {
-    let said = std::fs::read_to_string(desk.join("run.log")).ok()?;
-    let from = said.find("\nending : ")?;
-    Some(said[from..].trim().to_owned())
-}
+/// The run's own output rather than part of the desk: only a run started here
+/// has one, and it is read only when a run is gone without an ending.
+const RUN_LOG: &str = "run.log";
 
 /// How often a waited-on run is looked at.
 ///
@@ -1119,32 +1106,6 @@ pub fn with_desk(mut line: Vec<String>, desk: &std::path::Path) -> Vec<String> {
     line
 }
 
-/// Make a run's desk ready for a new run.
-///
-/// A desk is named by the device, so the next run on that device reuses the
-/// same directory. A run that was stopped was killed where it stood, often in
-/// the middle of a question, and never took that question away. Left there,
-/// the new run's first call came back with the old question, and an answer
-/// given to it was read by the new run as its own. Its steps would likewise
-/// pass for the new run's in a status.
-///
-/// # Errors
-/// Returns the error from making the directory.
-pub fn fresh_desk(desk: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(desk)?;
-    clear_question(desk);
-    let _ = std::fs::remove_file(desk.join("steps.jsonl"));
-    Ok(())
-}
-
-/// Take a question and any answer to it off a desk.
-///
-/// Errors are ignored: a file that is not there is the state wanted.
-fn clear_question(desk: &std::path::Path) {
-    let _ = std::fs::remove_file(desk.join("ask.json"));
-    let _ = std::fs::remove_file(desk.join("answer.json"));
-}
-
 /// The program to run for each tool call: this one.
 ///
 /// The server is a subcommand of the command line, so the command line it
@@ -1167,23 +1128,17 @@ fn run_pilot(args: &[String]) -> std::io::Result<String> {
 
 /// How a run is getting on, as far as its desk can say.
 #[must_use]
-pub fn status_of(desk: &std::path::Path, exited: Option<std::process::ExitStatus>) -> String {
+pub fn status_of(desk: &Attendant, exited: Option<std::process::ExitStatus>) -> String {
     let mut said = String::new();
-    match std::fs::read_to_string(desk.join("steps.jsonl")) {
-        Ok(steps) if !steps.trim().is_empty() => {
+    match desk.steps() {
+        Some(steps) => {
             said.push_str("steps so far:\n");
             said.push_str(&steps);
         }
-        _ => said.push_str("no steps yet\n"),
+        None => said.push_str("no steps yet\n"),
     }
-    // `ask.json` is written when a run stops to ask and removed when it is
-    // answered, so its presence is the question.
     // A question left by a process that has gone has nobody to answer it.
-    if let Some(asking) = exited
-        .is_none()
-        .then(|| std::fs::read_to_string(desk.join("ask.json")).ok())
-        .flatten()
-    {
+    if let (None, DeskState::Asking(asking)) = (exited, desk.standing()) {
         said.push_str("\nit is waiting for an answer:\n");
         said.push_str(&asking);
     } else if let Some(how) = how_it_ended(desk, exited) {
@@ -1234,14 +1189,14 @@ impl Sessions {
         self.runs.get_mut(run)?.child.try_wait().ok().flatten()
     }
 
-    /// Where a run keeps its desk, if this server started it.
+    /// The desk of a run this server started.
     #[must_use]
-    pub fn desk_of(&self, run: &str) -> Option<&std::path::Path> {
-        self.runs.get(run).map(|run| run.desk.as_path())
+    pub fn desk_of(&self, run: &str) -> Option<&Attendant> {
+        self.runs.get(run).map(|run| &run.desk)
     }
 
     /// Remember a run this server started.
-    pub fn remember(&mut self, name: String, desk: std::path::PathBuf, child: std::process::Child) {
+    pub fn remember(&mut self, name: String, desk: Attendant, child: std::process::Child) {
         self.runs.insert(name, Run { desk, child });
     }
 
@@ -1293,7 +1248,7 @@ impl Drop for Sessions {
 /// One run, and where it keeps its desk.
 #[derive(Debug)]
 struct Run {
-    desk: std::path::PathBuf,
+    desk: Attendant,
     child: std::process::Child,
 }
 
@@ -1310,7 +1265,7 @@ impl Run {
     fn end(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        clear_question(&self.desk);
+        self.desk.withdraw();
         #[cfg(feature = "browser")]
         let _ = crate::browser::launch::reap_run(&std::env::temp_dir(), self.child.id());
     }
