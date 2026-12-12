@@ -1,5 +1,6 @@
 //! Speaking MCP. Pure: nothing here touches a device.
 #![cfg(feature = "mcp")]
+use jev_pilot::desk::{Attendant, Closing, Desk};
 use jev_pilot::mcp::Sessions;
 
 /// Every tool runs the command line rather than driving the loop in this
@@ -210,67 +211,33 @@ fn finished_with(device: &str) -> Sessions {
     sessions
 }
 
-/// A desk of a test's own: ending a run clears its desk, and the system's
-/// temporary directory is shared with everything else on the machine.
-fn scratch_desk(name: &str) -> std::path::PathBuf {
-    let desk = std::env::temp_dir().join(format!("jev-pilot-test-desk-{name}"));
-    std::fs::create_dir_all(&desk).expect("a desk");
-    desk
+/// A desk of a test's own, made fresh: ending a run clears its desk, and the
+/// system's temporary directory is shared with everything else on the machine.
+fn scratch_desk(name: &str) -> Attendant {
+    Attendant::fresh(std::env::temp_dir().join(format!("jev-pilot-test-desk-{name}")))
+        .expect("a desk")
 }
 
-/// A desk is reused by the next run on the same device, so whatever the last
-/// run left on it must go first. A stopped run is killed mid-question and
-/// never takes its question away; left there, the new run's first call came
-/// back with the old question, and the answer given to it was read by the new
-/// run as its own.
-#[tokio::test]
-async fn a_new_run_starts_at_an_empty_desk() {
-    use jev_pilot::mcp::{Waited, fresh_desk, status_of, until_it_wants_something};
-
-    let desk = std::env::temp_dir().join("jev-pilot-test-fresh-desk");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action","step":7}"#).expect("asked");
-    std::fs::write(desk.join("answer.json"), r#"{"operation":"tap"}"#).expect("answered");
-    std::fs::write(desk.join("steps.jsonl"), "{\"step\":7}\n").expect("a step");
-
-    fresh_desk(&desk).expect("cleared");
-
-    assert!(
-        !desk.join("answer.json").exists(),
-        "an answer meant for the last run"
-    );
-    assert!(matches!(
-        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None, || None).await,
-        Waited::StillGoing,
-    ));
-    assert!(
-        status_of(&desk, None).starts_with("no steps yet"),
-        "{}",
-        status_of(&desk, None)
-    );
-}
-
-/// A desk that does not exist yet is made, as starting a first run needs.
-#[test]
-fn a_fresh_desk_is_made_when_there_is_none() {
-    let desk = std::env::temp_dir().join("jev-pilot-test-fresh-desk-new");
-    let _ = std::fs::remove_dir_all(&desk);
-
-    jev_pilot::mcp::fresh_desk(&desk).expect("made");
-
-    assert!(desk.is_dir());
+/// The run's own end of a desk, as the run would hold it.
+fn the_run_at(desk: &Attendant) -> Desk {
+    let (_sender, typed) = std::sync::mpsc::channel();
+    Desk::at(
+        desk.dir().to_path_buf(),
+        typed,
+        Vec::new(),
+        std::time::Duration::from_secs(30),
+    )
+    .expect("a desk")
 }
 
 /// Stopping a run takes its question and any answer to it off the desk, so
 /// nothing reading the desk afterwards mistakes them for a live impasse.
 #[test]
 fn stopping_a_run_clears_its_desk() {
-    let desk = std::env::temp_dir().join("jev-pilot-test-stopped-desk");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
-    std::fs::write(desk.join("answer.json"), r#"{"operation":"tap"}"#).expect("answered");
+    let desk = scratch_desk("stopped");
+    std::fs::write(desk.dir().join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    desk.answer(&json!({"operation": "tap"}), || ())
+        .expect("answered");
     let child = std::process::Command::new("sleep")
         .arg("30")
         .spawn()
@@ -281,10 +248,10 @@ fn stopping_a_run_clears_its_desk() {
     assert!(sessions.forget("abc123"));
 
     assert!(
-        !desk.join("ask.json").exists(),
+        !desk.dir().join("ask.json").exists(),
         "the stopped run's question"
     );
-    assert!(!desk.join("answer.json").exists(), "the answer to it");
+    assert!(!desk.dir().join("answer.json").exists(), "the answer to it");
 }
 
 /// A run that stops to ask should hand the question back as the answer to the
@@ -296,9 +263,7 @@ fn stopping_a_run_clears_its_desk() {
 async fn a_call_waits_until_the_run_wants_something() {
     use jev_pilot::mcp::{Waited, until_it_wants_something};
 
-    let desk = std::env::temp_dir().join("jev-pilot-test-waiting");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
+    let desk = scratch_desk("waiting");
 
     // Nothing yet, so it comes back having waited rather than hanging for ever.
     assert!(matches!(
@@ -307,7 +272,7 @@ async fn a_call_waits_until_the_run_wants_something() {
     ));
 
     // The run asks, and the question is the answer to the call.
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    std::fs::write(desk.dir().join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
     let Waited::Asking(question) =
         until_it_wants_something(&desk, std::time::Duration::from_secs(2), None, || None).await
     else {
@@ -320,16 +285,15 @@ async fn a_call_waits_until_the_run_wants_something() {
 /// gives up.
 #[tokio::test]
 async fn a_call_stops_waiting_once_the_run_is_over() {
+    use jev_pilot::act::Outcome;
     use jev_pilot::mcp::{Waited, until_it_wants_something};
+    use jev_pilot::pilot::Ending;
 
-    let desk = std::env::temp_dir().join("jev-pilot-test-over");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    std::fs::write(
-        desk.join("run.log"),
-        "step 1  4 rows\n\nending : Finished(Achieved)\n",
-    )
-    .expect("a log");
+    let desk = scratch_desk("over");
+    the_run_at(&desk).close(&Closing::Ended {
+        ending: &Ending::Finished(Outcome::Achieved),
+        actions: 3,
+    });
 
     let Waited::Ended(how) =
         until_it_wants_something(&desk, std::time::Duration::from_secs(2), None, || None).await
@@ -344,15 +308,14 @@ async fn a_call_stops_waiting_once_the_run_is_over() {
 /// is still going.
 #[test]
 fn a_status_says_how_a_finished_run_went() {
-    let desk = std::env::temp_dir().join("jev-pilot-test-status-over");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    std::fs::write(desk.join("steps.jsonl"), "{\"step\":1}\n").expect("a step");
-    std::fs::write(
-        desk.join("run.log"),
-        "step 1  4 rows\n\nending : OutOfSteps { limit: 1 }\n",
-    )
-    .expect("a log");
+    use jev_pilot::pilot::Ending;
+
+    let desk = scratch_desk("status-over");
+    the_run_at(&desk).close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 1 },
+        actions: 1,
+    });
+    std::fs::write(desk.dir().join("steps.jsonl"), "{\"step\":1}\n").expect("a step");
 
     let said = jev_pilot::mcp::status_of(&desk, None);
     assert!(said.contains("OutOfSteps"), "got {said}");
@@ -370,11 +333,15 @@ fn a_status_says_how_a_finished_run_went() {
 async fn answering_does_not_come_back_with_the_question_it_answered() {
     use jev_pilot::mcp::{Waited, until_it_wants_something};
 
-    let desk = std::env::temp_dir().join("jev-pilot-test-answered");
-    let _ = std::fs::remove_dir_all(&desk);
-    std::fs::create_dir_all(&desk).expect("a desk");
-    let asked = r#"{"kind":"which_action","step":3}"#;
-    std::fs::write(desk.join("ask.json"), asked).expect("asked");
+    let desk = scratch_desk("answered");
+    std::fs::write(
+        desk.dir().join("ask.json"),
+        r#"{"kind":"which_action","step":3}"#,
+    )
+    .expect("asked");
+    let answered = desk
+        .answer(&json!({"operation": "tap", "target": 1}), || ())
+        .expect("answered");
 
     // The run has not picked the answer up yet, so the stale question is still
     // there. Waiting on it should not report it.
@@ -382,7 +349,7 @@ async fn answering_does_not_come_back_with_the_question_it_answered() {
         until_it_wants_something(
             &desk,
             std::time::Duration::from_millis(120),
-            Some(asked),
+            Some(&answered),
             || None
         )
         .await,
@@ -390,11 +357,15 @@ async fn answering_does_not_come_back_with_the_question_it_answered() {
     ));
 
     // A different question is a real one.
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action","step":4}"#).expect("asked");
+    std::fs::write(
+        desk.dir().join("ask.json"),
+        r#"{"kind":"which_action","step":4}"#,
+    )
+    .expect("asked");
     let Waited::Asking(question) = until_it_wants_something(
         &desk,
         std::time::Duration::from_secs(2),
-        Some(asked),
+        Some(&answered),
         || None,
     )
     .await
@@ -419,11 +390,7 @@ fn answering_wakes_the_run_rather_than_leaving_it_to_look() {
     let said = child.stdout.take().expect("its output");
 
     let mut sessions = jev_pilot::mcp::Sessions::default();
-    sessions.remember(
-        "a-device".to_owned(),
-        std::env::temp_dir().join("jev-pilot-test-nudge"),
-        child,
-    );
+    sessions.remember("a-device".to_owned(), scratch_desk("nudge"), child);
 
     assert!(
         sessions.nudge("a-device"),
@@ -905,8 +872,11 @@ async fn a_run_that_dies_without_an_ending_is_reported_over() {
     use jev_pilot::mcp::{Waited, until_it_wants_something};
 
     let desk = scratch_desk("died");
-    std::fs::write(desk.join("run.log"), "jev-pilot: no device is attached\n").expect("a log");
-    let _ = std::fs::remove_file(desk.join("ask.json"));
+    std::fs::write(
+        desk.dir().join("run.log"),
+        "jev-pilot: no device is attached\n",
+    )
+    .expect("a log");
     let status = std::process::Command::new("false")
         .status()
         .expect("false runs");
@@ -935,8 +905,8 @@ async fn a_dead_run_s_question_is_not_handed_out() {
     use jev_pilot::mcp::{Waited, until_it_wants_something};
 
     let desk = scratch_desk("died-asking");
-    std::fs::write(desk.join("run.log"), "jev-pilot: killed\n").expect("a log");
-    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    std::fs::write(desk.dir().join("run.log"), "jev-pilot: killed\n").expect("a log");
+    std::fs::write(desk.dir().join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
     let status = std::process::Command::new("false")
         .status()
         .expect("false runs");
@@ -967,9 +937,7 @@ fn a_finished_run_can_still_say_how_it_went() {
 #[test]
 fn a_status_says_a_dead_run_is_over() {
     let desk = scratch_desk("died-status");
-    let _ = std::fs::remove_file(desk.join("ask.json"));
-    let _ = std::fs::remove_file(desk.join("steps.jsonl"));
-    std::fs::write(desk.join("run.log"), "jev-pilot: the judge failed\n").expect("a log");
+    std::fs::write(desk.dir().join("run.log"), "jev-pilot: the judge failed\n").expect("a log");
     let status = std::process::Command::new("false")
         .status()
         .expect("false runs");
@@ -1006,4 +974,29 @@ fn a_field_name_holding_an_equals_sign_is_refused_not_split() {
     .expect_err("refused");
 
     assert!(said.contains("a=b"), "{said}");
+}
+
+/// A run that failed and said why on its desk is reported with that reason,
+/// not with whatever its log happens to end on.
+#[tokio::test]
+async fn a_failed_run_is_reported_with_the_reason_it_left() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("failed");
+    std::fs::write(desk.dir().join("run.log"), "step 4  9 rows\n").expect("a log");
+    the_run_at(&desk).close(&Closing::Failed(&"device: the phone went away"));
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let Waited::Ended(how) =
+        until_it_wants_something(&desk, std::time::Duration::from_secs(1), None, || {
+            Some(status)
+        })
+        .await
+    else {
+        panic!("a failed run is over");
+    };
+
+    assert!(how.contains("the phone went away"), "{how}");
 }

@@ -1,5 +1,11 @@
 //! The desk: where a question goes, and where an answer may come from.
 //!
+//! A folder with two ends. [`Desk`] is the run's: it asks, records each step
+//! and writes down how the run ended. [`Attendant`] is the end of whatever
+//! answers from outside the run. The file names, and the order things happen
+//! in between them, are kept here and nowhere else, because the folder is read
+//! and written by two processes and every rule they share is a rule about it.
+//!
 //! One question, two channels, live at once. A person at the terminal types an
 //! answer; anything else — a reasoning model, another agent, an MCP server —
 //! writes `answer.json` beside it. Whichever answers first resolves the
@@ -19,7 +25,7 @@ use std::time::Duration;
 
 use crate::act::Operation;
 use crate::judgment::Confidence;
-use crate::pilot::{Impasse, Resolution, Writing};
+use crate::pilot::{Ending, Impasse, Resolution, StepReport, Writing};
 
 /// Where a question goes, and where an answer may come from.
 ///
@@ -69,6 +75,11 @@ impl Desk {
     /// process's own terminal: a test supplies its own channel, and so could
     /// anything else that wants to answer without a keyboard.
     ///
+    /// The desk is started clean. A folder is reused from run to run, and
+    /// whatever an earlier run left in it (a question it was killed in the
+    /// middle of, an answer to that question, its steps, its ending) would
+    /// otherwise pass for this run's.
+    ///
     /// # Errors
     /// Returns the error from making the directory the desk lives in.
     pub fn at(
@@ -77,7 +88,7 @@ impl Desk {
         texts: Vec<(Box<str>, Box<str>)>,
         look_again_after: Duration,
     ) -> std::io::Result<Self> {
-        std::fs::create_dir_all(&dir)?;
+        start_clean(&dir)?;
         Ok(Self {
             dir,
             typed,
@@ -106,9 +117,9 @@ impl Desk {
     /// # Errors
     /// Returns `TimedOut` when nobody answered, and any error from writing the
     /// question to the desk or the prompt to the terminal.
-    pub fn ask(&self, question: &serde_json::Value, prompt: &str) -> std::io::Result<Answer> {
-        let ask = self.dir.join("ask.json");
-        let answer = self.dir.join("answer.json");
+    fn ask(&self, question: &serde_json::Value, prompt: &str) -> std::io::Result<Answer> {
+        let ask = self.dir.join(ASK);
+        let answer = self.dir.join(ANSWER);
         let _ = std::fs::remove_file(&answer);
         std::fs::write(&ask, serde_json::to_string_pretty(question)?)?;
 
@@ -163,7 +174,8 @@ impl Desk {
     /// Put an impasse to whoever is there, and resolve their answer.
     ///
     /// # Errors
-    /// Returns the error from [`Desk::ask`] when nobody answered.
+    /// Returns `TimedOut` when nobody answered, and any error from writing the
+    /// question to the desk or the prompt to the terminal.
     pub fn choose(&self, impasse: &Impasse<'_>) -> Result<Resolution, std::io::Error> {
         let reply = self.ask(
             &serde_json::json!({
@@ -225,7 +237,8 @@ impl Desk {
     /// Ask what belongs in a field.
     ///
     /// # Errors
-    /// Returns the error from [`Desk::ask`] when nobody answered.
+    /// Returns `TimedOut` when nobody answered, and any error from writing the
+    /// question to the desk or the prompt to the terminal.
     pub fn compose(&self, request: &Writing<'_>) -> Result<Box<str>, std::io::Error> {
         // Taken, not read: it answered the one question it came with.
         if let Some(text) = self.given.borrow_mut().take() {
@@ -268,6 +281,312 @@ impl Desk {
     }
 }
 
+impl Desk {
+    /// Append one step to the run's transcript, `steps.jsonl`.
+    ///
+    /// A run that ends early otherwise leaves only its ending: "blocked", with
+    /// no way to ask blocked by what, because only an impasse ever prints a
+    /// screen. One line per step, as JSON, so the answer is on disk when the
+    /// question is asked afterwards rather than needing the run done again.
+    ///
+    /// A transcript that cannot be written does not end the run it describes:
+    /// it is an account of the work, not the work, so errors are ignored.
+    pub fn record(&self, step: &StepReport<'_>) {
+        let line = serde_json::json!({
+            "step": step.index,
+            "app": step.app,
+            "url": step.url,
+            "rows": step.rows,
+            "screen_says": step.says,
+            "unavailable": step.unavailable,
+            "repeating": step.repeating,
+            "acted": step.acted,
+            "outcome": step.outcome,
+            "read_ms": step.read_ms,
+            "step_ms": step.step_ms,
+            "waited_ms": step.waited_ms,
+            "judged_ms": step.judged_ms,
+            "settled_ms": step.settled_ms,
+            // A secret PIN's key is a row named by its digit, so such a step
+            // is recorded by what it did instead.
+            "chosen": step
+                .secret
+                .clone()
+                .or_else(|| step.chosen.map(|act| format!("{act:?}"))),
+            "operation_confidence": step.operation_confidence.get(),
+            "target_confidence": step.target_confidence.map(Confidence::get),
+            "goal_met": step.goal_met.to_string(),
+            "is_error_screen": step.is_error_screen,
+        });
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(STEPS))
+            && let Ok(line) = serde_json::to_string(&line)
+        {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    /// Write down how the run ended, in `ending.json`, and take away any
+    /// question it left.
+    ///
+    /// Written once, as the last thing a run does to its desk, so whatever is
+    /// answering can tell a run that is over from one that is working by one
+    /// small read. Before it existed the ending was a line of the run's output
+    /// that the MCP server searched for, and a run that never printed one was
+    /// waited on as if it were still going.
+    ///
+    /// The question goes first: nobody is left to read an answer to it.
+    /// Errors are ignored, because a run that cannot write its ending has
+    /// still ended, and says so on the terminal too.
+    pub fn close(&self, how: &Closing<'_>) {
+        let _ = std::fs::remove_file(self.dir.join(ASK));
+        let record = match how {
+            Closing::Ended { ending, actions } => {
+                let mut record = serde_json::json!({
+                    "ending": format!("{ending:?}"),
+                    "actions": actions,
+                });
+                if let Some(note) = how.note() {
+                    record["note"] = note.into();
+                }
+                record
+            }
+            Closing::Failed(why) => serde_json::json!({ "failed": why.to_string() }),
+        };
+        let _ = std::fs::write(self.dir.join(ENDING), record.to_string());
+    }
+}
+
+/// How a run left its desk.
+#[derive(Clone, Copy)]
+#[non_exhaustive]
+pub enum Closing<'a> {
+    /// The loop reached an ending.
+    Ended {
+        /// How it ended.
+        ending: &'a Ending,
+        /// How many actions the run carried out on the way.
+        actions: u32,
+    },
+    /// The run could not be carried on, for this reason.
+    ///
+    /// A failure is an ending too, as far as whatever is answering can tell:
+    /// the run will ask nothing more, and the reason is what it needs to hear.
+    Failed(&'a dyn core::fmt::Display),
+}
+
+impl core::fmt::Debug for Closing<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Ended { ending, actions } => f
+                .debug_struct("Ended")
+                .field("ending", ending)
+                .field("actions", actions)
+                .finish(),
+            Self::Failed(why) => f.debug_tuple("Failed").field(&why.to_string()).finish(),
+        }
+    }
+}
+
+impl Closing<'_> {
+    /// A word on the ending, when it needs one.
+    ///
+    /// A goal met before anything was done is often a stale screen left by an
+    /// earlier run rather than work this one did, and the bare ending reads
+    /// as success either way.
+    #[must_use]
+    pub fn note(&self) -> Option<&'static str> {
+        match self {
+            Self::Ended {
+                ending: Ending::Finished(crate::act::Outcome::Achieved),
+                actions: 0,
+            } => Some("nothing was done; the goal already held on the screen the run started on"),
+            Self::Ended { .. } | Self::Failed(_) => None,
+        }
+    }
+}
+
+/// The answering end of a desk: whatever reads a run's questions from outside
+/// it and writes the answers.
+///
+/// The MCP server is one; any program that writes `answer.json` is another.
+/// The rules both ends depend on live here beside the run's own end, so they
+/// are kept in one place: read the question before writing the answer, write
+/// the answer before announcing it, and never hand back a question that has
+/// just been answered.
+///
+/// Every call is one look or one write and returns at once. Waiting is the
+/// caller's, because how long to wait, and on what, differs between them.
+#[derive(Debug, Clone)]
+pub struct Attendant {
+    dir: PathBuf,
+}
+
+impl Attendant {
+    /// An attendant at a desk made ready for a new run.
+    ///
+    /// A desk is reused from run to run, and one that was stopped was killed
+    /// where it stood, often in the middle of a question. Left there, the new
+    /// run's first wait came back with the old question, and an answer given
+    /// to it was read by the new run as its own.
+    ///
+    /// # Errors
+    /// Returns the error from making the directory.
+    pub fn fresh(dir: PathBuf) -> std::io::Result<Self> {
+        start_clean(&dir)?;
+        Ok(Self { dir })
+    }
+
+    /// How the run stands, as its desk shows it now.
+    ///
+    /// A question is only one once it reads as JSON: the run writes it in
+    /// place, and a look that lands between the file appearing and its words
+    /// arriving would otherwise hand back an empty question.
+    ///
+    /// An ending outranks a question: a run that has written how it ended
+    /// will read no answer.
+    #[must_use]
+    pub fn standing(&self) -> DeskState {
+        if let Some(how) = self.ending() {
+            return DeskState::Over(how);
+        }
+        match std::fs::read_to_string(self.dir.join(ASK)) {
+            Ok(question) if serde_json::from_str::<serde_json::Value>(&question).is_ok() => {
+                DeskState::Asking(question)
+            }
+            _ => DeskState::Working,
+        }
+    }
+
+    /// Answer the question on the desk, then call `nudge` to say so.
+    ///
+    /// The nudge comes after the answer is written, so a run woken by it
+    /// finds the answer already there. Woken first, it would look at a desk
+    /// with nothing on it and go back to waiting.
+    ///
+    /// # Errors
+    /// Returns the error from writing the answer; `nudge` is not called then.
+    pub fn answer(
+        &self,
+        answer: &serde_json::Value,
+        nudge: impl FnOnce(),
+    ) -> std::io::Result<Answered> {
+        // Read before the answer is written: this is the question being
+        // answered, and must not be handed back as a new one.
+        let question = std::fs::read_to_string(self.dir.join(ASK)).ok();
+        std::fs::write(self.dir.join(ANSWER), answer.to_string())?;
+        nudge();
+        Ok(Answered { question })
+    }
+
+    /// The ending record, written out for a reader, once it is all there.
+    fn ending(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(self.dir.join(ENDING)).ok()?;
+        let record: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let mut said = String::new();
+        for (key, label) in [
+            ("ending", "ending : "),
+            ("actions", "actions: "),
+            ("note", "note   : "),
+            ("failed", "failed : "),
+        ] {
+            match record.get(key) {
+                Some(serde_json::Value::String(text)) => {
+                    let _ = writeln!(said, "{label}{text}");
+                }
+                Some(other) => {
+                    let _ = writeln!(said, "{label}{other}");
+                }
+                None => (),
+            }
+        }
+        Some(said.trim_end().to_owned())
+    }
+
+    /// The run's transcript so far, one JSON line per step, or `None` before
+    /// its first step.
+    #[must_use]
+    pub fn steps(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(STEPS))
+            .ok()
+            .filter(|steps| !steps.trim().is_empty())
+    }
+
+    /// Take the question, and any answer to it, off the desk.
+    ///
+    /// For a run that will never read them: one that was stopped is killed
+    /// where it stands and cannot take its own question away. Errors are
+    /// ignored, because a file that is not there is the state wanted.
+    pub fn withdraw(&self) {
+        let _ = std::fs::remove_file(self.dir.join(ASK));
+        let _ = std::fs::remove_file(self.dir.join(ANSWER));
+    }
+
+    /// Where the desk is.
+    ///
+    /// For what lives beside the desk without being part of it, such as the
+    /// output of a run the MCP server started.
+    #[must_use]
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// How the run stands, not counting the question just answered.
+    #[must_use]
+    pub fn standing_after(&self, answered: &Answered) -> DeskState {
+        match self.standing() {
+            DeskState::Asking(question) if answered.question.as_ref() == Some(&question) => {
+                DeskState::Working
+            }
+            state => state,
+        }
+    }
+}
+
+/// How a run stands, as seen from its desk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeskState {
+    /// It stopped to ask, and this is the question, as the run wrote it.
+    Asking(String),
+    /// It is over, and this is how it went.
+    Over(String),
+    /// Neither asking nor over.
+    Working,
+}
+
+/// A question that has just been answered.
+///
+/// The run takes its question away in its own time, so for a moment after an
+/// answer is written the question it answers is still on the desk. Kept, so
+/// that moment is not reported as a new question.
+#[derive(Debug, Clone)]
+pub struct Answered {
+    question: Option<String>,
+}
+
+/// Make the folder, and take away anything an earlier run left in it.
+///
+/// Removal errors are ignored: a file that is not there is the state wanted.
+fn start_clean(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for name in [ASK, ANSWER, STEPS, ENDING] {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    Ok(())
+}
+
+/// The question a run is waiting on.
+const ASK: &str = "ask.json";
+/// The answer to it, written by whatever is answering.
+const ANSWER: &str = "answer.json";
+/// The run's transcript, one JSON line per step.
+const STEPS: &str = "steps.jsonl";
+/// How the run ended, written once.
+const ENDING: &str = "ending.json";
+
 /// An answer written as JSON, resolved through the same catalog a typed one is.
 ///
 /// `None` is an answer that named nothing this crate knows. It is not a
@@ -302,7 +621,7 @@ pub const WAIT_SECONDS: u64 = 300;
 pub const ASKED_AGAIN_AFTER: Duration = Duration::from_millis(20);
 
 /// Which channel an answer came back on.
-pub enum Answer {
+enum Answer {
     /// Typed at a terminal, in the shorthand a person uses.
     Typed(String),
     /// Written to the desk as JSON, by whatever else is answering.
