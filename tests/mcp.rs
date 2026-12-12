@@ -3,6 +3,27 @@
 use jev_pilot::desk::{Attendant, Closing, Desk};
 use jev_pilot::mcp::Sessions;
 
+/// The command line a look (`observe`, `devices`, `helper`) runs, or what
+/// it is refused with.
+fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<String>, String> {
+    use jev_pilot::mcp::{DevicesArgs, HelperArgs, ObserveArgs};
+    let arguments = arguments.clone();
+    let call = match tool {
+        "observe" => serde_json::from_value::<ObserveArgs>(arguments)
+            .expect("arguments the schema accepts")
+            .invocation(),
+        "devices" => serde_json::from_value::<DevicesArgs>(arguments)
+            .expect("arguments the schema accepts")
+            .invocation(),
+        "helper" => serde_json::from_value::<HelperArgs>(arguments)
+            .expect("arguments the schema accepts")
+            .invocation(),
+        other => panic!("{other} is not a look"),
+    };
+    call.map(|call| call.to_args().expect("a look has a command line"))
+        .map_err(|error| error.to_string())
+}
+
 /// What a `start_run` call asks for, as the request the run is started with.
 fn start(
     arguments: serde_json::Value,
@@ -18,11 +39,11 @@ fn start(
 #[test]
 fn observing_runs_the_command_line_that_observes() {
     assert_eq!(
-        jev_pilot::mcp::invocation("observe", &serde_json::json!({})),
+        invocation("observe", &serde_json::json!({})),
         Ok(vec!["observe".to_owned()]),
     );
     assert_eq!(
-        jev_pilot::mcp::invocation("observe", &serde_json::json!({"device": "abc123"})),
+        invocation("observe", &serde_json::json!({"device": "abc123"})),
         Ok(vec![
             "observe".to_owned(),
             "--device".to_owned(),
@@ -35,7 +56,7 @@ fn observing_runs_the_command_line_that_observes() {
 /// builds for a device must still read as that subcommand.
 #[test]
 fn observing_a_named_device_parses_as_the_observe_command() {
-    let line = jev_pilot::mcp::invocation("observe", &serde_json::json!({"device": "abc123"}))
+    let line = invocation("observe", &serde_json::json!({"device": "abc123"}))
         .expect("observe builds a line");
     let parsed = jev_pilot::cli::parse(line);
     assert!(
@@ -73,11 +94,11 @@ fn a_run_line_with_its_desk_parses_as_one_goal() {
 #[test]
 fn the_helper_is_only_installed_when_asked() {
     assert_eq!(
-        jev_pilot::mcp::invocation("helper", &serde_json::json!({})),
+        invocation("helper", &serde_json::json!({})),
         Ok(vec!["helper".to_owned()]),
     );
     assert_eq!(
-        jev_pilot::mcp::invocation("helper", &serde_json::json!({"install": true})),
+        invocation("helper", &serde_json::json!({"install": true})),
         Ok(vec!["helper".to_owned(), "install".to_owned()]),
     );
 }
@@ -436,7 +457,7 @@ fn a_run_s_goal_is_passed_after_the_end_of_options() {
 
 // --- the browser ---
 
-use jev_pilot::mcp::{busy_with, invocation, run_key};
+use jev_pilot::mcp::{busy_with, run_key};
 use serde_json::json;
 
 fn line(tool: &str, arguments: &serde_json::Value) -> Vec<String> {
@@ -550,13 +571,11 @@ fn looking_at_an_attached_browser_waits_forty_seconds_for_allow() {
 #[test]
 fn a_call_naming_both_a_device_and_a_browser_is_refused() {
     let both = json!({"goal": "Open the page", "device": "abc123", "browser": {"mode": "fresh"}});
-    for tool in ["observe", "devices"] {
-        let refused = invocation(tool, &both).expect_err("refused");
-        assert!(
-            refused.contains("device") && refused.contains("browser"),
-            "{refused}"
-        );
-    }
+    let refused = invocation("observe", &both).expect_err("refused");
+    assert!(
+        refused.contains("device") && refused.contains("browser"),
+        "{refused}"
+    );
     let refused = start(both).expect_err("refused").to_string();
     assert!(
         refused.contains("device") && refused.contains("browser"),

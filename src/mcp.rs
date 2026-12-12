@@ -42,7 +42,7 @@ use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::cli::{BrowserFlags, BrowserMode, CliError, RunRequest};
+use crate::cli::{BrowserFlags, BrowserMode, CliError, Invocation, RunRequest};
 use crate::desk::{Answered, Attendant, DeskState};
 use crate::judgment::Confidence;
 
@@ -174,6 +174,66 @@ impl BrowserArgs {
             open: self.open,
             ..BrowserFlags::default()
         }
+    }
+}
+
+/// The browser flags for a look at `browser`, if any.
+///
+/// Each look is a new connection, so in attach mode the owner clicks Allow
+/// again; a client gives up long before the command line's two minutes.
+fn look_at(browser: Option<BrowserArgs>) -> BrowserFlags {
+    let Some(browser) = browser else {
+        return BrowserFlags::default();
+    };
+    let attach = browser.mode == "attach";
+    BrowserFlags {
+        allow_wait: attach.then_some(ALLOW_WAIT_FOR_A_LOOK),
+        ..browser.flags()
+    }
+}
+
+impl ObserveArgs {
+    /// The `observe` this call asks for, checked as the command line would
+    /// check it.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about it, such as a device
+    /// and a browser both named.
+    pub fn invocation(self) -> Result<Invocation, CliError> {
+        Invocation::Observe {
+            device: self.device,
+            browser: look_at(self.browser).target()?,
+        }
+        .checked()
+    }
+}
+
+impl DevicesArgs {
+    /// The `devices` this call asks for, checked as the command line would
+    /// check it.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about its browser.
+    pub fn invocation(self) -> Result<Invocation, CliError> {
+        Invocation::Devices {
+            browser: look_at(self.browser).target()?,
+        }
+        .checked()
+    }
+}
+
+impl HelperArgs {
+    /// The `helper` this call asks for: a report, or an install only when
+    /// asked, because installing puts an app on somebody's phone.
+    ///
+    /// # Errors
+    /// Returns what the command line would say about it.
+    pub fn invocation(self) -> Result<Invocation, CliError> {
+        Invocation::Helper {
+            device: self.device,
+            install: self.install == Some(true),
+        }
+        .checked()
     }
 }
 
@@ -314,6 +374,15 @@ fn ran(args: &[String]) -> CallToolResult {
     }
 }
 
+/// Run a look's command line, or say why the command line would refuse it.
+fn look(call: Result<Invocation, CliError>) -> CallToolResult {
+    match call.map(|call| call.to_args()) {
+        Ok(Some(line)) => ran(&line),
+        Ok(None) => refused("this call has no command line"),
+        Err(error) => refused(&format!("jev-pilot would refuse this: {error}")),
+    }
+}
+
 /// A call that was understood and could not be carried out.
 ///
 /// Inside the result rather than as a transport fault: the asking model can
@@ -334,11 +403,7 @@ impl Pilot {
         annotations(title = "Look at the screen", read_only_hint = true)
     )]
     pub async fn observe(&self, Parameters(args): Parameters<ObserveArgs>) -> CallToolResult {
-        let arguments = to_value(&args);
-        match invocation("observe", &arguments) {
-            Ok(line) => ran(&line),
-            Err(said) => refused(&said),
-        }
+        look(args.invocation())
     }
 
     /// List the devices attached to this machine.
@@ -348,11 +413,7 @@ impl Pilot {
         annotations(title = "List devices", read_only_hint = true)
     )]
     pub async fn devices(&self, Parameters(args): Parameters<DevicesArgs>) -> CallToolResult {
-        let arguments = to_value(&args);
-        match invocation("devices", &arguments) {
-            Ok(line) => ran(&line),
-            Err(said) => refused(&said),
-        }
+        look(args.invocation())
     }
 
     /// Report on the on-device helper, and install it when asked.
@@ -363,10 +424,7 @@ impl Pilot {
         annotations(title = "The screen-reading helper", read_only_hint = false)
     )]
     pub async fn helper(&self, Parameters(args): Parameters<HelperArgs>) -> CallToolResult {
-        match invocation("helper", &to_value(&args)) {
-            Ok(line) => ran(&line),
-            Err(said) => refused(&said),
-        }
+        look(args.invocation())
     }
 
     /// Drive the device towards a goal.
@@ -872,11 +930,10 @@ const RUN_LOG: &str = "run.log";
 /// it only happens while a call is waiting.
 const LOOKED_AT_EVERY_MS: u64 = 20;
 
-/// Turn a typed argument struct back into the JSON the pure helpers read.
+/// Turn a typed argument struct back into the JSON [`answer_from`] reads.
 ///
-/// Those helpers are shared with the command line and tested without any of
-/// this, which is worth a serialisation: the rules about what becomes which
-/// flag live in one place and are checked there.
+/// An answer becomes the JSON file the desk reads, so it is built and tested
+/// as JSON, without any of this.
 fn to_value<T: serde::Serialize>(args: &T) -> serde_json::Value {
     serde_json::to_value(args).unwrap_or(serde_json::Value::Null)
 }
@@ -907,112 +964,9 @@ pub fn which_run(asked: Option<&str>, running: &[&str]) -> Result<String, String
     }
 }
 
-/// The command line one tool call stands for.
-///
-/// Built here rather than in a shell string: the goal and the words to type
-/// come from whoever is talking to this server, and a string handed to a shell
-/// is a string that can carry a second command. These reach the process as
-/// separate arguments and nothing parses them again.
-///
-/// # Errors
-/// Returns what to tell the caller when the arguments do not make a call
-/// worth running, such as a call naming both a device and a browser.
-pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<String>, String> {
-    let text = |key: &str| {
-        arguments
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-    };
-    let browser = arguments.get("browser").filter(|b| b.is_object());
-    if browser.is_some() && text("device").is_some() {
-        return Err(
-            "name a device or a browser, not both: a run drives one thing at a time".to_owned(),
-        );
-    }
-    if let Some(endpoint) = browser
-        .and_then(|b| b.get("endpoint"))
-        .and_then(serde_json::Value::as_str)
-        && !crate::cli::is_local_endpoint(endpoint)
-    {
-        return Err(format!(
-            "the endpoint must be a ws:// address on this machine (127.0.0.1, localhost or \
-             [::1]), not {endpoint}"
-        ));
-    }
-    let mut args = Vec::new();
-    // A subcommand is only recognised as the first word, so the device goes
-    // after it.
-    let device_flags: Vec<String> =
-        text("device").map_or_else(Vec::new, |device| vec!["--device".to_owned(), device]);
-    match tool {
-        "observe" | "devices" => {
-            args.push(tool.to_owned());
-            args.extend(device_flags.iter().cloned());
-            if let Some(browser) = browser {
-                browser_flags(browser, &mut args);
-                // Each look is a new connection, so the owner clicks Allow
-                // again; a client gives up long before the command line's
-                // two minutes.
-                if browser.get("mode").and_then(serde_json::Value::as_str) == Some("attach") {
-                    args.push("--allow-wait".to_owned());
-                    args.push(ALLOW_WAIT_FOR_A_LOOK.to_string());
-                }
-            }
-        }
-        "helper" => {
-            args.push("helper".to_owned());
-            args.extend(device_flags.iter().cloned());
-            if arguments
-                .get("install")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
-                args.push("install".to_owned());
-            }
-        }
-        _ => return Err(format!("{tool} is not a tool this server has")),
-    }
-    // Read by the same parser the run will use, so what it would refuse is
-    // refused here, before anything starts. Started anyway, it exits at once
-    // with nothing a caller is shown but a wait.
-    crate::cli::parse(args.iter().cloned())
-        .map_err(|error| format!("jev-pilot would refuse this: {error}"))?;
-    Ok(args)
-}
-
 /// How long a look at an attached browser waits for the owner to click Allow,
 /// in seconds.
 const ALLOW_WAIT_FOR_A_LOOK: u64 = 40;
-
-/// The command line's flags for a `browser` argument, in the order the
-/// argument's fields are documented.
-fn browser_flags(browser: &serde_json::Value, args: &mut Vec<String>) {
-    let text = |key: &str| browser.get(key).and_then(serde_json::Value::as_str);
-    if let Some(mode) = text("mode") {
-        args.push("--browser".to_owned());
-        args.push(mode.to_owned());
-        // The owner's tabs reach another agent here, not the owner.
-        if mode == "attach" || mode == "extension" {
-            args.push("--sites-only".to_owned());
-        }
-    }
-    for (key, flag) in [
-        ("tab", "--tab"),
-        ("open", "--open"),
-        ("channel", "--channel"),
-        ("endpoint", "--endpoint"),
-        ("chrome", "--chrome"),
-    ] {
-        if let Some(value) = text(key) {
-            args.push(flag.to_owned());
-            args.push(value.to_owned());
-        }
-    }
-    if browser.get("headless").and_then(serde_json::Value::as_bool) == Some(true) {
-        args.push("--headless".to_owned());
-    }
-}
 
 /// What a run is called: the device serial it drives, or for a browser
 /// `browser:extension`, `browser:attach:<channel>` or `browser:fresh`.
