@@ -1248,7 +1248,13 @@ impl AdbDevice {
         #[cfg(feature = "http")]
         if let Hierarchy::Helper { endpoint, token } = &self.hierarchy {
             let (endpoint, token) = (endpoint.clone(), token.clone());
-            match Self::read_helper(&endpoint, token.as_deref()) {
+            // Another tool took the session: push ours again rather than give
+            // up a helper that is working perfectly well.
+            let read = crate::device::helper::with_session_reclaimed(
+                || Self::read_helper(&endpoint, token.as_deref()),
+                || self.push_session(),
+            );
+            match read {
                 Ok(raw) => {
                     self.saw_an_application = Adb::shows_an_application(&raw);
                     if self.saw_an_application {
@@ -1256,25 +1262,15 @@ impl AdbDevice {
                     }
                     return self.parse(&raw);
                 }
-                // Another tool took the session. Push ours again rather than
-                // giving up a helper that is working perfectly well.
-                Err(error)
-                    if crate::device::helper::Action::was_unauthorized(&error.to_string())
-                        && self.push_session().is_ok() =>
-                {
-                    if let Ok(raw) = Self::read_helper(&endpoint, token.as_deref()) {
-                        self.saw_an_application = Adb::shows_an_application(&raw);
-                        return self.parse(&raw);
-                    }
-                    self.reader
-                        .degrade("the helper would not accept a fresh token");
-                    self.hierarchy = Hierarchy::Cli;
-                }
                 // A dump we ourselves just did silences the helper for about
                 // 1.5s, so the read right after one finds it mid-rebind. That
                 // failure means "not yet", and waiting it out is cheaper than
-                // giving up the helper for every remaining step.
-                Err(_) if self.reader.forgives_a_failure() => {
+                // giving up the helper for every remaining step. A refused
+                // token is not that, and waiting would not change it.
+                Err(why)
+                    if !crate::device::helper::Action::was_unauthorized(&why)
+                        && self.reader.forgives_a_failure() =>
+                {
                     std::thread::sleep(std::time::Duration::from_millis(Self::REBIND_MS));
                     match Self::read_helper(&endpoint, token.as_deref()) {
                         Ok(raw) => {
@@ -1552,7 +1548,12 @@ impl super::Device for AdbDevice {
             let token = token.clone();
             let size = self.size()?;
             if let Some(action) = crate::device::helper::Action::for_command(command, size) {
-                match Self::post_action(&endpoint, token.as_deref(), action.body()) {
+                // Another tool on the same device takes the session by pushing
+                // its own token; pushing ours again wins it back, as reads do.
+                match crate::device::helper::with_session_reclaimed(
+                    || Self::post_action(&endpoint, token.as_deref(), action.body()),
+                    || self.push_session(),
+                ) {
                     Ok(true) => return Ok(()),
                     // Refused by the app, not by the helper. Flutter refuses
                     // `ACTION_SET_TEXT` this way and the field stays empty,
@@ -1560,9 +1561,8 @@ impl super::Device for AdbDevice {
                     // same focused field lands. The reader is left alone: it
                     // is reading this screen perfectly well.
                     Ok(false) => {}
-                    Err(error) => {
-                        self.reader
-                            .degrade(format!("helper would not act: {error}"));
+                    Err(why) => {
+                        self.reader.degrade(format!("helper would not act: {why}"));
                         self.hierarchy = Hierarchy::Cli;
                     }
                 }

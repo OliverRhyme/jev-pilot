@@ -706,3 +706,82 @@ fn a_helper_enabled_under_its_short_name_is_enabled() {
     let (without, _) = Provision::revival_of(short);
     assert_eq!(without, "com.cyb3rko.flashdim/.service.VolumeButtonService");
 }
+
+use jev_pilot::device::helper::with_session_reclaimed;
+
+/// Another tool pushing its own token makes the helper refuse ours, and the
+/// next gesture hears it as a 401. Reads already pushed the token again and
+/// carried on; gestures gave the helper up for the rest of the run, so every
+/// action after that went through the shell. Seen on a Pixel 8 Pro with a
+/// command-line run and an MCP server's runs on the same device.
+#[test]
+fn a_refused_token_is_pushed_again_and_the_gesture_retried() {
+    let mut answers = vec![Ok(true), Err("http status: 401".to_owned())];
+    let mut pushed = 0;
+
+    let done = with_session_reclaimed(
+        || answers.pop().expect("asked at most twice"),
+        || {
+            pushed += 1;
+            Ok::<(), String>(())
+        },
+    );
+
+    assert_eq!(done, Ok(true));
+    assert_eq!(pushed, 1);
+}
+
+/// A helper that is unwell is not one that forgot us: pushing a token does
+/// nothing for it, and the failure is passed on as it came.
+#[test]
+fn a_failure_that_is_not_a_refused_token_pushes_nothing() {
+    let mut pushed = 0;
+
+    let done = with_session_reclaimed(
+        || Err::<bool, _>("io: Peer disconnected".to_owned()),
+        || {
+            pushed += 1;
+            Ok::<(), String>(())
+        },
+    );
+
+    assert_eq!(done, Err("io: Peer disconnected".to_owned()));
+    assert_eq!(pushed, 0);
+}
+
+/// Retried once, not for ever: when the token is refused again straight after
+/// it was pushed, something else is pushing its own as fast as this run does.
+/// The reason says so, and says what to do about it.
+#[test]
+fn a_token_refused_twice_says_how_to_recover() {
+    let mut pushed = 0;
+
+    let Err(why) = with_session_reclaimed(
+        || Err::<bool, _>("http status: 401".to_owned()),
+        || {
+            pushed += 1;
+            Ok::<(), String>(())
+        },
+    ) else {
+        panic!("a token refused twice is a failure");
+    };
+
+    assert_eq!(pushed, 1, "pushed once, not in a loop");
+    assert!(why.contains("401"), "{why}");
+    assert!(why.contains("another jev-pilot run"), "{why}");
+    assert!(why.contains("stop"), "{why}");
+}
+
+/// A token that could not be pushed at all is a different failure, and the
+/// reason names it rather than the 401 that led to it.
+#[test]
+fn a_token_that_cannot_be_pushed_says_so() {
+    let Err(why) = with_session_reclaimed(
+        || Err::<bool, _>("http status: 401".to_owned()),
+        || Err("adb: device offline".to_owned()),
+    ) else {
+        panic!("no token, no gesture");
+    };
+
+    assert!(why.contains("device offline"), "{why}");
+}

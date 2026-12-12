@@ -184,7 +184,7 @@ fn ending_the_conversation_ends_the_runs_it_started() {
     let id = child.id();
     {
         let mut sessions = Sessions::default();
-        sessions.remember("abc123".to_owned(), std::env::temp_dir(), child);
+        sessions.remember("abc123".to_owned(), scratch_desk("conversation"), child);
         assert_eq!(sessions.still_running(), ["abc123"]);
     }
 
@@ -206,8 +206,85 @@ fn finished_with(device: &str) -> Sessions {
     // Waited for here, so the test is about a run that has definitely ended
     // rather than about how quickly `true` gets round to it.
     child.wait().expect("it exits");
-    sessions.remember(device.to_owned(), std::env::temp_dir(), child);
+    sessions.remember(device.to_owned(), scratch_desk(device), child);
     sessions
+}
+
+/// A desk of a test's own: ending a run clears its desk, and the system's
+/// temporary directory is shared with everything else on the machine.
+fn scratch_desk(name: &str) -> std::path::PathBuf {
+    let desk = std::env::temp_dir().join(format!("jev-pilot-test-desk-{name}"));
+    std::fs::create_dir_all(&desk).expect("a desk");
+    desk
+}
+
+/// A desk is reused by the next run on the same device, so whatever the last
+/// run left on it must go first. A stopped run is killed mid-question and
+/// never takes its question away; left there, the new run's first call came
+/// back with the old question, and the answer given to it was read by the new
+/// run as its own.
+#[tokio::test]
+async fn a_new_run_starts_at_an_empty_desk() {
+    use jev_pilot::mcp::{Waited, fresh_desk, status_of, until_it_wants_something};
+
+    let desk = std::env::temp_dir().join("jev-pilot-test-fresh-desk");
+    let _ = std::fs::remove_dir_all(&desk);
+    std::fs::create_dir_all(&desk).expect("a desk");
+    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action","step":7}"#).expect("asked");
+    std::fs::write(desk.join("answer.json"), r#"{"operation":"tap"}"#).expect("answered");
+    std::fs::write(desk.join("steps.jsonl"), "{\"step\":7}\n").expect("a step");
+
+    fresh_desk(&desk).expect("cleared");
+
+    assert!(
+        !desk.join("answer.json").exists(),
+        "an answer meant for the last run"
+    );
+    assert!(matches!(
+        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None).await,
+        Waited::StillGoing,
+    ));
+    assert!(
+        status_of(&desk).starts_with("no steps yet"),
+        "{}",
+        status_of(&desk)
+    );
+}
+
+/// A desk that does not exist yet is made, as starting a first run needs.
+#[test]
+fn a_fresh_desk_is_made_when_there_is_none() {
+    let desk = std::env::temp_dir().join("jev-pilot-test-fresh-desk-new");
+    let _ = std::fs::remove_dir_all(&desk);
+
+    jev_pilot::mcp::fresh_desk(&desk).expect("made");
+
+    assert!(desk.is_dir());
+}
+
+/// Stopping a run takes its question and any answer to it off the desk, so
+/// nothing reading the desk afterwards mistakes them for a live impasse.
+#[test]
+fn stopping_a_run_clears_its_desk() {
+    let desk = std::env::temp_dir().join("jev-pilot-test-stopped-desk");
+    let _ = std::fs::remove_dir_all(&desk);
+    std::fs::create_dir_all(&desk).expect("a desk");
+    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    std::fs::write(desk.join("answer.json"), r#"{"operation":"tap"}"#).expect("answered");
+    let child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("a child that keeps going");
+    let mut sessions = Sessions::default();
+    sessions.remember("abc123".to_owned(), desk.clone(), child);
+
+    assert!(sessions.forget("abc123"));
+
+    assert!(
+        !desk.join("ask.json").exists(),
+        "the stopped run's question"
+    );
+    assert!(!desk.join("answer.json").exists(), "the answer to it");
 }
 
 /// A run that stops to ask should hand the question back as the answer to the

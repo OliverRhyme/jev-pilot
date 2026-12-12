@@ -338,7 +338,7 @@ impl Pilot {
             "jev-pilot-mcp-{}",
             name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
         ));
-        if let Err(error) = std::fs::create_dir_all(&desk) {
+        if let Err(error) = fresh_desk(&desk) {
             return Err(refused(&format!(
                 "could not make a desk for {name}: {error}"
             )));
@@ -1043,6 +1043,32 @@ pub fn with_desk(mut line: Vec<String>, desk: &std::path::Path) -> Vec<String> {
     line
 }
 
+/// Make a run's desk ready for a new run.
+///
+/// A desk is named by the device, so the next run on that device reuses the
+/// same directory. A run that was stopped was killed where it stood, often in
+/// the middle of a question, and never took that question away. Left there,
+/// the new run's first call came back with the old question, and an answer
+/// given to it was read by the new run as its own. Its steps would likewise
+/// pass for the new run's in a status.
+///
+/// # Errors
+/// Returns the error from making the directory.
+pub fn fresh_desk(desk: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(desk)?;
+    clear_question(desk);
+    let _ = std::fs::remove_file(desk.join("steps.jsonl"));
+    Ok(())
+}
+
+/// Take a question and any answer to it off a desk.
+///
+/// Errors are ignored: a file that is not there is the state wanted.
+fn clear_question(desk: &std::path::Path) {
+    let _ = std::fs::remove_file(desk.join("ask.json"));
+    let _ = std::fs::remove_file(desk.join("answer.json"));
+}
+
 /// The program to run for each tool call: this one.
 ///
 /// The server is a subcommand of the command line, so the command line it
@@ -1178,9 +1204,13 @@ impl Run {
     /// fresh profile it was using, and the browser if it is still running, are
     /// removed here. Nothing of the kind exists for a phone run, and nothing
     /// is found.
+    ///
+    /// Nor can it take its question off the desk, so that is done here too:
+    /// it is no longer anyone's to answer.
     fn end(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        clear_question(&self.desk);
         #[cfg(feature = "browser")]
         let _ = crate::browser::launch::reap_run(&std::env::temp_dir(), self.child.id());
     }

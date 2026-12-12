@@ -703,3 +703,52 @@ impl Action {
         &self.body
     }
 }
+
+/// Do something the helper must authorise, pushing this run's token again
+/// once if the helper has stopped accepting it.
+///
+/// The helper keeps one token and the last push wins, so another run or
+/// server using the same device takes this run's session away, and the next
+/// request is refused with a 401. Pushing again wins it back. Reads have done
+/// this all along; gestures did not, and a single refused gesture put the rest
+/// of the run on the shell path.
+///
+/// Once, not in a loop: a token refused straight after it was pushed means
+/// something else is pushing its own just as eagerly, and two programs
+/// trading the session back and forth would both crawl. The reason returned
+/// then says what is going on and how to end it.
+///
+/// # Errors
+/// The reason, ready to record, when the request failed for anything but a
+/// refused token, when no token could be pushed, or when the token was
+/// refused again after pushing.
+pub fn with_session_reclaimed<T, E: core::fmt::Display>(
+    mut attempt: impl FnMut() -> Result<T, E>,
+    mut push: impl FnMut() -> Result<(), E>,
+) -> Result<T, String> {
+    match attempt() {
+        Ok(done) => return Ok(done),
+        Err(error) if !Action::was_unauthorized(&error.to_string()) => {
+            return Err(error.to_string());
+        }
+        Err(_) => {}
+    }
+    if let Err(error) = push() {
+        return Err(format!(
+            "the helper refused this run's token (http 401), and a fresh one could not \
+             be pushed: {error}"
+        ));
+    }
+    attempt().map_err(|error| {
+        let error = error.to_string();
+        if Action::was_unauthorized(&error) {
+            format!(
+                "the helper refused this run's token again straight after it was pushed \
+                 ({error}): another jev-pilot run or MCP server is driving this device and \
+                 pushing its own; stop the other one, then start this run again"
+            )
+        } else {
+            error
+        }
+    })
+}

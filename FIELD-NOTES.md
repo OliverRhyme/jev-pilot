@@ -420,3 +420,28 @@ agree. The hit test now looks again with the scroll added when it finds
 nothing; the click itself still goes to the viewport point. With it, a
 desk-driven scrape of the Mystery category took all 32 titles across both
 pages, Jev choosing the category and each next page.
+
+## 2026-12-11 — Android over MCP, two drivers and a stopped run (Pixel 8 Pro, Android 17)
+
+A command-line run and an MCP server's runs used the same phone the same
+morning.
+
+1. **Every helper gesture was refused with a 401.** The helper keeps one token
+   and the last push wins, so each driver took the session from the other.
+   Reads pushed the token again on a 401 and carried on, but gestures did not:
+   the first refused gesture moved the rest of the run onto the shell, even
+   right after `helper install` reported the helper Ready. Gestures now push
+   the token again and retry once, as reads do. A token refused again straight
+   after the push means another driver is still pushing its own, and the run
+   now says so and says to stop the other one.
+2. **A new run read the stopped run's answer.** `stop_run` killed the run in
+   the middle of a question, and the question stayed on the desk, which is
+   named by the device. The next `start_run` came back with the old question,
+   and the new run acted on the answer given to it. Starting a run now clears
+   the desk's question, answer and steps, and stopping one clears its question
+   and answer.
+
+An app that sets `FLAG_SECURE` gave the helper no rows where the privileged
+reader read 9, and reading fell back to uiautomator for that screen, which
+worked. That is the window being withheld from accessibility services, not a
+fault.
