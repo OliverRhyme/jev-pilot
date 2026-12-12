@@ -15,7 +15,10 @@ use crate::secret::{Name, NameError, Resolve, SecretValue, Typed, TypingError};
 use crate::snapshot::{Bounds, Dialog, Element, ElementRef, Snapshot, TapError};
 use crate::step::{StepAnswers, StepQuestions};
 use core::fmt;
+use memory::Memory;
 use zeroize::{Zeroize as _, Zeroizing};
+
+pub mod memory;
 
 /// Something that can answer a step's questions.
 pub trait Judge {
@@ -1395,62 +1398,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             Some(Ok(_)) => self.keys = Zeroizing::new(Vec::new()),
             None => {}
         }
-        let mut previous: Option<String> = None;
-        // What the run has done lately, oldest first. One step of memory is
-        // enough to tell an action that worked from one that did not; it is
-        // not enough to place yourself in a sequence. Entering a PIN on a pad
-        // of identical keys, the position has to be re-derived every step
-        // from the count the screen reports, and the derivation gets longer
-        // as the sequence goes on — measured, the row confidence fell from
-        // 0.95 to 0.14 across six digits while the operation stayed above
-        // 0.92 throughout.
-        let mut lately: Vec<String> = Vec::new();
-        // How many actions in a row have left the screen exactly as it was.
-        let mut ineffective: u32 = 0;
-        // Whether the screen has already been looked at again, before asking,
-        // since the last action that seemed to change nothing.
-        let mut looked_again = false;
-        // How many of `self.keys` have been pressed on the keypad now showing.
-        let mut entered: usize = 0;
-        // Whether the last action was seen to move the screen, so this step
-        // may be reading it on its way somewhere.
-        let mut just_moved = false;
-        // Set when actions keep changing nothing: the next step is then an
-        // impasse, put to a second opinion before the run gives up.
-        let mut stalled: Option<u32> = None;
+        let mut memory = Memory::new();
         // The app the goal is about: whichever one was in front when the run
         // was given it. A run can only tell it has wandered off by comparing
         // against somewhere, and nothing else in a run names an app.
-        // The screens this run has judged, newest last. Two screens can take
-        // turns for ever without either one repeating an action against an
-        // unchanged screen, so the guard against standing still never fires:
-        // tap, half-rendered screen, back, the screen just left, tap again.
-        // Knowing it has been here before is what makes waiting the obvious
-        // move rather than tapping again.
-        let mut visited: Vec<u64> = Vec::new();
-        // How many times in a row the same thing has been done. Counted by
-        // what the action was, not by whether the screen moved: a form still
-        // validating swallows the tap on its commit button and changes
-        // anyway — reformatting the amount, filling in the payee it has just
-        // looked up — so the guard against standing still never fires while
-        // the button is pressed over and over.
-        let mut repeating: u32 = 0;
-        // The last action on its own, apart from `previous`. They start the
-        // same, but `previous` is prose for the judge and gets a note
-        // appended when the screen did not move — comparing against that
-        // makes an action look new the moment it stops working, which is
-        // exactly when the repetition matters.
-        let mut last_did: Option<String> = None;
-        // What was last done, and the screen it was done from. Both, because
-        // the same action from the same place is the repeat worth catching —
-        // a form that reformats what it was given changes enough to look like
-        // movement while being the same place, which is where a commit button
-        // gets pressed three times over.
-        //
-        // What was done rather than the command carrying it out: a command
-        // holds a point, so a button that shifts by a pixel between readings
-        // makes two taps on the same button look like two different acts.
-        let mut last_sent: Option<(u64, String)> = None;
         let mut origin: Option<Box<str>> = self.app.clone();
         // Named rather than discovered: put the run where it was told to be,
         // before anything is judged about where it is.
@@ -1511,25 +1462,26 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 catalog = catalog.accepting_text();
             }
             let here = snapshot.place();
-            let seen_before = visited
+            let seen_before = memory
+                .visited
                 .iter()
                 .rev()
                 .position(|been| *been == here)
                 .map(|ago| u32::try_from(ago + 1).unwrap_or(u32::MAX));
-            visited.push(here);
-            if visited.len() > Self::MEMORY {
-                visited.remove(0);
+            memory.visited.push(here);
+            if memory.visited.len() > Self::MEMORY {
+                memory.visited.remove(0);
             }
-            let going_in_circles = visited.iter().filter(|been| **been == here).count()
+            let going_in_circles = memory.visited.iter().filter(|been| **been == here).count()
                 >= Self::VISITS_ALLOWED as usize;
 
             // Said once it has actually happened twice: doing a thing once is
             // not repeating oneself, and a warning on every step is noise.
-            let repeated = (repeating >= 2).then_some(repeating);
+            let repeated = (memory.repeating >= 2).then_some(memory.repeating);
             // Copied rather than borrowed: this step's own action joins the
             // history below, and what was shown to the judge is what the
             // escalation and the report must show too.
-            let so_far = lately.clone();
+            let so_far = memory.lately.clone();
             let recent: Vec<&str> = so_far.iter().map(String::as_str).collect();
             // A pad that has left the screen has been submitted, or cleared by
             // whatever replaced it; the next one starts from nothing.
@@ -1553,9 +1505,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     .iter()
                     .all(|key| catalog.rows().any(|(_, text)| text.trim() == &**key));
             if !keypad_here {
-                entered = 0;
+                memory.entered = 0;
             }
-            let sequence = sequence_on(&self.keys, entered, &catalog).map(|named| {
+            let sequence = sequence_on(&self.keys, memory.entered, &catalog).map(|named| {
                 if hidden {
                     // Counted, never named: the keys of a secret PIN are not
                     // the model's to know.
@@ -1563,8 +1515,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         "entering": "a PIN that is kept secret, so its keys are not named. \
                                      When the next key is due, tap any key of the pad: \
                                      the run presses the right one itself",
-                        "entered_so_far": entered,
-                        "keys_left": self.keys.len().saturating_sub(entered),
+                        "entered_so_far": memory.entered,
+                        "keys_left": self.keys.len().saturating_sub(memory.entered),
                     })
                 } else {
                     named
@@ -1610,7 +1562,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         &catalog,
                         self.platform,
                         &Standing {
-                            previous: previous.as_deref(),
+                            previous: memory.previous.as_deref(),
                             app: snapshot.app(),
                             origin: origin.as_deref(),
                             keyboard_open: snapshot.keyboard_open(),
@@ -1653,7 +1605,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // not. Measured: a run chose a line of Google's AI Overview that
             // is not a link at 0.93, again and again, and ended for going in
             // circles when a second opinion could have picked a real result.
-            let stuck = stalled
+            let stuck = memory
+                .stalled
                 .take()
                 .or_else(|| going_in_circles.then_some(Self::VISITS_ALLOWED));
 
@@ -1699,7 +1652,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 // Reached something that passes for the goal without being it.
                 // Saying so in the next state stops the same wrong thing being
                 // chosen again.
-                previous = Some(format!(
+                memory.previous = Some(format!(
                     "Judged the goal met, but that was rejected: {unmet:?} was not true"
                 ));
                 // Reported like any other step, so the transcript has every
@@ -1760,7 +1713,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 });
             }
 
-            let moved_before = core::mem::take(&mut just_moved);
+            let moved_before = core::mem::take(&mut memory.just_moved);
             // An action that seemed to change nothing may only be slow. A
             // link that starts a network call leaves the old page up, quiet
             // from just after the click, until the new one arrives, so the
@@ -1772,16 +1725,16 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // done nothing in 627ms, and the question asked about the old
             // page waited five minutes for an answer.
             let arrived_late = matches!(decided, Err(Indecision::TooUncertain { .. }))
-                && ineffective > 0
-                && !core::mem::replace(&mut looked_again, true)
-                && self.settled_on_a_new_screen(snapshot.fingerprint(), ineffective + 1)?;
+                && memory.ineffective > 0
+                && !core::mem::replace(&mut memory.looked_again, true)
+                && self.settled_on_a_new_screen(snapshot.fingerprint(), memory.ineffective + 1)?;
             if arrived_late {
-                ineffective = 0;
-                looked_again = false;
-                just_moved = true;
-                previous = Some(format!(
+                memory.ineffective = 0;
+                memory.looked_again = false;
+                memory.just_moved = true;
+                memory.previous = Some(format!(
                     "{} — the screen changed after a wait",
-                    last_did.as_deref().unwrap_or("Acted")
+                    memory.last_did.as_deref().unwrap_or("Acted")
                 ));
                 self.report(&told, &timing, Some(&Act::Wait), false);
                 continue;
@@ -1796,7 +1749,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     self.device
                         .perform(&Command::Settle)
                         .map_err(RunError::Device)?;
-                    previous = Some(
+                    memory.previous = Some(
                         "Waited: the screen had only just changed, and was looked at again"
                             .to_owned(),
                     );
@@ -1816,7 +1769,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         snapshot: &snapshot,
                         catalog: &catalog,
                         answers: &answers,
-                        previous: previous.as_deref(),
+                        previous: memory.previous.as_deref(),
                         lately: &recent,
                     };
                     let asking = std::time::Instant::now();
@@ -1851,7 +1804,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             step: index,
                             field,
                             rows: &rows,
-                            previous: previous.as_deref(),
+                            previous: memory.previous.as_deref(),
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1873,7 +1826,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                                 snapshot: &snapshot,
                                 catalog: &catalog,
                                 answers: &answers,
-                                previous: previous.as_deref(),
+                                previous: memory.previous.as_deref(),
                                 lately: &recent,
                             };
                             let asking = std::time::Instant::now();
@@ -1912,7 +1865,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             step: index,
                             field: &asked,
                             rows: &rows,
-                            previous: previous.as_deref(),
+                            previous: memory.previous.as_deref(),
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1942,7 +1895,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 self.report(&told, &timing, Some(&act), true);
                 match self.refuse_verdict(outcome, blind, &answers) {
                     Some(reason) => {
-                        previous = Some(reason);
+                        memory.previous = Some(reason);
                         continue;
                     }
                     None => return Ok(Ending::Finished(outcome)),
@@ -1957,20 +1910,24 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     let on_pad = snapshot
                         .resolve(row)
                         .is_ok_and(|pressed| is_digit_key(&pressed.label));
-                    let target = self.keys.get(entered).filter(|_| on_pad).and_then(|next| {
-                        snapshot
-                            .refs()
-                            .find(|(handle, element)| {
-                                element.label.trim() == next.as_str()
-                                    && snapshot.tap_point(*handle).is_ok()
-                            })
-                            .map(|(handle, _)| handle)
-                    });
+                    let target =
+                        self.keys
+                            .get(memory.entered)
+                            .filter(|_| on_pad)
+                            .and_then(|next| {
+                                snapshot
+                                    .refs()
+                                    .find(|(handle, element)| {
+                                        element.label.trim() == next.as_str()
+                                            && snapshot.tap_point(*handle).is_ok()
+                                    })
+                                    .map(|(handle, _)| handle)
+                            });
                     match target {
                         Some(key) => {
                             self.secret_shown = Some(format!(
                                 "Pressed key {} of {} of {}",
-                                entered + 1,
+                                memory.entered + 1,
                                 self.keys.len(),
                                 name.shown()
                             ));
@@ -1994,10 +1951,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     &snapshot,
                     &catalog,
                     &answers,
-                    previous.as_deref(),
+                    memory.previous.as_deref(),
                     &recent,
                 ),
-                ineffective == 0,
+                memory.ineffective == 0,
             )?;
             let did = self
                 .secret_shown
@@ -2007,18 +1964,18 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 self.secret_shown = Some(did.clone());
             }
-            repeating = if last_did.as_deref() == Some(did.as_str()) {
-                repeating.saturating_add(1)
+            memory.repeating = if memory.last_did.as_deref() == Some(did.as_str()) {
+                memory.repeating.saturating_add(1)
             } else {
                 1
             };
-            last_did = Some(did.clone());
-            lately.push(did.clone());
-            if lately.len() > Self::MEMORY {
-                lately.remove(0);
+            memory.last_did = Some(did.clone());
+            memory.lately.push(did.clone());
+            if memory.lately.len() > Self::MEMORY {
+                memory.lately.remove(0);
             }
             let doing = did.clone();
-            previous = Some(did);
+            memory.previous = Some(did);
             match resolved {
                 Reached::Command(command) => {
                     let acting = std::time::Instant::now();
@@ -2034,7 +1991,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // times while the app validated, the run stopped for
                     // want of progress, and the summary arrived moments
                     // later.
-                    if last_sent.as_ref() == Some(&(here, doing.clone())) {
+                    if memory.last_sent.as_ref() == Some(&(here, doing.clone())) {
                         self.device
                             .perform(&Command::Settle)
                             .map_err(RunError::Device)?;
@@ -2050,10 +2007,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         // What bounds the waiting is arriving back at the
                         // same screen too many times, which is the honest
                         // description of a screen that never moves.
-                        previous = Some(format!(
+                        memory.previous = Some(format!(
                             "{} — still nothing, so this step waited instead of \
                              doing it again",
-                            previous.as_deref().unwrap_or("Acted")
+                            memory.previous.as_deref().unwrap_or("Acted")
                         ));
                         self.report(&told, &timing, Some(&act), false);
                         continue;
@@ -2065,7 +2022,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // land as navigation and take the run off the form it is
                     // filling. Measured: two such steps in a row returned a
                     // transfer to the dashboard.
-                    last_sent = Some((here, doing.clone()));
+                    memory.last_sent = Some((here, doing.clone()));
                     if matches!(act, Act::CloseKeyboard)
                         && !self
                             .device
@@ -2073,7 +2030,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             .map_err(RunError::Device)?
                             .keyboard_open()
                     {
-                        previous = Some("The keyboard was already away".to_owned());
+                        memory.previous = Some("The keyboard was already away".to_owned());
                         self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
@@ -2085,7 +2042,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // waits, so it was never pressed.
                     refused = self.device.refused();
                     if refused {
-                        last_sent = None;
+                        memory.last_sent = None;
                     } else {
                         self.acted = self.acted.saturating_add(1);
                     }
@@ -2094,12 +2051,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     {
                         if self
                             .keys
-                            .get(entered)
+                            .get(memory.entered)
                             .is_some_and(|key| pressed.label.trim() == &**key)
                         {
-                            entered += 1;
+                            memory.entered += 1;
                         } else if deletes(&pressed.label) {
-                            entered = entered.saturating_sub(1);
+                            memory.entered = memory.entered.saturating_sub(1);
                         }
                     }
                     // An action and its effect are not the same instant. Read
@@ -2121,8 +2078,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // summary appeared afterwards. Costs nothing when
                     // actions work, because then this is always the first
                     // attempt.
-                    let moved =
-                        self.settled_on_a_new_screen(snapshot.fingerprint(), ineffective + 1)?;
+                    let moved = self
+                        .settled_on_a_new_screen(snapshot.fingerprint(), memory.ineffective + 1)?;
                     timing.settled_ms = elapsed_ms(acting);
                     // What the device saw the command do, which the screen
                     // alone cannot say: a tap refused because a banner sat
@@ -2140,26 +2097,26 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     }
                     drop(typed);
                     if let Some(outcome) = &self.outcome {
-                        previous = Some(format!(
+                        memory.previous = Some(format!(
                             "{} — {outcome}",
-                            previous.as_deref().unwrap_or("Acted")
+                            memory.previous.as_deref().unwrap_or("Acted")
                         ));
                     }
                     if moved {
-                        ineffective = 0;
-                        looked_again = false;
-                        just_moved = true;
+                        memory.ineffective = 0;
+                        memory.looked_again = false;
+                        memory.just_moved = true;
                     } else {
                         // It never moved. That is worth saying: a run that
                         // does not know its action achieved nothing will
                         // cheerfully do it again.
-                        ineffective += 1;
-                        previous = Some(format!(
+                        memory.ineffective += 1;
+                        memory.previous = Some(format!(
                             "{} — the screen did not change",
-                            previous.as_deref().unwrap_or("Acted")
+                            memory.previous.as_deref().unwrap_or("Acted")
                         ));
-                        if ineffective >= Self::INEFFECTIVE_LIMIT {
-                            stalled = Some(ineffective);
+                        if memory.ineffective >= Self::INEFFECTIVE_LIMIT {
+                            memory.stalled = Some(memory.ineffective);
                         }
                     }
                 }
