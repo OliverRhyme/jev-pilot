@@ -686,23 +686,45 @@ impl Action {
             .unwrap_or(false)
     }
 
-    /// Whether a failure was the helper refusing the token.
-    ///
-    /// The helper keeps one token and the last push wins, so a second tool
-    /// looking at the same device takes the first one's session away. That is
-    /// recoverable by pushing again, and is not the helper being gone —
-    /// treating it as a loss drops a run onto the 2.5s path for nothing.
-    #[must_use]
-    pub fn was_unauthorized(reason: &str) -> bool {
-        reason.contains("401")
-    }
-
     /// The JSON to POST to `/action`.
     #[must_use]
     pub fn body(&self) -> &str {
         &self.body
     }
 }
+
+/// Why the helper did not do what it was asked.
+///
+/// Told apart by what the helper answered, not by the words of an error: a
+/// refused token is a 401, and a failure whose prose happens to contain the
+/// number (a port, say) is not one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HelperFailure {
+    /// The helper answered 401: it holds another driver's token, or none.
+    ///
+    /// The helper keeps one token and the last push wins, so a second tool
+    /// looking at the same device takes the first one's session away. That is
+    /// recoverable by pushing again, and is not the helper being gone —
+    /// treating it as a loss drops a run onto the 2.5s path for nothing.
+    RefusedToken,
+    /// The token was refused, and pushing it again did not win the session
+    /// back. Says why, and what to do about it.
+    SessionLost(Box<str>),
+    /// The helper did not answer, or answered with a failure of its own.
+    Lost(Box<str>),
+}
+
+impl core::fmt::Display for HelperFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::RefusedToken => f.write_str("the helper refused this run's token (http 401)"),
+            Self::SessionLost(why) | Self::Lost(why) => f.write_str(why),
+        }
+    }
+}
+
+impl core::error::Error for HelperFailure {}
 
 /// Do something the helper must authorise, pushing this run's token again
 /// once if the helper has stopped accepting it.
@@ -719,36 +741,33 @@ impl Action {
 /// then says what is going on and how to end it.
 ///
 /// # Errors
-/// The reason, ready to record, when the request failed for anything but a
-/// refused token, when no token could be pushed, or when the token was
-/// refused again after pushing.
+/// [`HelperFailure::Lost`] as it came when the request failed for anything
+/// but a refused token; [`HelperFailure::SessionLost`] when no token could be
+/// pushed, or when the token was refused again after pushing.
 pub fn with_session_reclaimed<T, E: core::fmt::Display>(
-    mut attempt: impl FnMut() -> Result<T, E>,
+    mut attempt: impl FnMut() -> Result<T, HelperFailure>,
     mut push: impl FnMut() -> Result<(), E>,
-) -> Result<T, String> {
+) -> Result<T, HelperFailure> {
     match attempt() {
-        Ok(done) => return Ok(done),
-        Err(error) if !Action::was_unauthorized(&error.to_string()) => {
-            return Err(error.to_string());
-        }
-        Err(_) => {}
+        Err(HelperFailure::RefusedToken) => {}
+        done => return done,
     }
     if let Err(error) = push() {
-        return Err(format!(
-            "the helper refused this run's token (http 401), and a fresh one could not \
-             be pushed: {error}"
+        return Err(HelperFailure::SessionLost(
+            format!(
+                "the helper refused this run's token (http 401), and a fresh one could not \
+                 be pushed: {error}"
+            )
+            .into_boxed_str(),
         ));
     }
-    attempt().map_err(|error| {
-        let error = error.to_string();
-        if Action::was_unauthorized(&error) {
-            format!(
-                "the helper refused this run's token again straight after it was pushed \
-                 ({error}): another jev-pilot run or MCP server is driving this device and \
-                 pushing its own; stop the other one, then start this run again"
-            )
-        } else {
-            error
-        }
-    })
+    match attempt() {
+        Err(HelperFailure::RefusedToken) => Err(HelperFailure::SessionLost(
+            "the helper refused this run's token again straight after it was pushed \
+             (http 401): another jev-pilot run or MCP server is driving this device and \
+             pushing its own; stop the other one, then start this run again"
+                .into(),
+        )),
+        done => done,
+    }
 }

@@ -25,6 +25,33 @@ fn a_device_read_through_the_cli_asks_only_for_the_dump() {
     conversation.finished();
 }
 
+/// A refused token is told by the status the helper answered, never by the
+/// words of a failure. A helper that stopped answering is gone, whatever its
+/// reason says: here the reason names a port that happens to contain 401, and
+/// pushing a token at a helper that is not there would only delay the CLI.
+#[test]
+fn a_helper_that_stops_answering_is_lost_whatever_its_reason_says() {
+    let conversation = Conversation::load("gone-on-a-401xx-port");
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    let screen = phone.observe().expect("the CLI reads the screen");
+
+    assert!(screen.worth_acting_on());
+    assert!(!phone.reader().uses_helper());
+    assert!(
+        phone
+            .reader()
+            .why()
+            .is_some_and(|why| why.contains("refused")),
+        "{:?}",
+        phone.reader().why()
+    );
+    drop(phone);
+    conversation.finished();
+}
+
 /// The read after a borrowed screen finds the helper still rebinding, and
 /// that one failure is waited out. When the read after the wait is refused
 /// for its token, another driver has pushed its own meanwhile: pushing ours

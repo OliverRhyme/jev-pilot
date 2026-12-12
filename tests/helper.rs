@@ -660,28 +660,6 @@ fn a_refused_gesture_is_told_apart_from_a_performed_one() {
     );
 }
 
-/// The helper keeps one token, so whoever pushed last owns it. A second tool
-/// looking at the same device — another run, a diagnostic dump — takes it
-/// away, and the first hears about it as a 401 in the middle of its work.
-///
-/// That is not a lost helper. The session is recoverable by pushing a token
-/// again, and treating it as a loss drops a run onto the 2.5s path for
-/// nothing. Seen for real: diagnostics run alongside a transfer knocked the
-/// run onto the CLI for its remaining steps.
-#[test]
-fn losing_the_token_is_told_apart_from_losing_the_helper() {
-    assert!(Action::was_unauthorized("http status: 401"));
-    assert!(Action::was_unauthorized(
-        "adb helper failed: http status: 401 Unauthorized"
-    ));
-    assert!(!Action::was_unauthorized("io: Peer disconnected"));
-    assert!(!Action::was_unauthorized("http status: 404"));
-    assert!(
-        !Action::was_unauthorized("http status: 500"),
-        "a helper in trouble is not a helper that forgot us"
-    );
-}
-
 /// Android writes a component whose class shares its package in the short
 /// form, `package/.Class`, and a device enabled through Settings holds it that
 /// way. Measured on a Pixel 8 Pro: the helper enabled as
@@ -707,7 +685,7 @@ fn a_helper_enabled_under_its_short_name_is_enabled() {
     assert_eq!(without, "com.cyb3rko.flashdim/.service.VolumeButtonService");
 }
 
-use jev_pilot::device::helper::with_session_reclaimed;
+use jev_pilot::device::helper::{HelperFailure, with_session_reclaimed};
 
 /// Another tool pushing its own token makes the helper refuse ours, and the
 /// next gesture hears it as a 401. Reads already pushed the token again and
@@ -716,7 +694,7 @@ use jev_pilot::device::helper::with_session_reclaimed;
 /// command-line run and an MCP server's runs on the same device.
 #[test]
 fn a_refused_token_is_pushed_again_and_the_gesture_retried() {
-    let mut answers = vec![Ok(true), Err("http status: 401".to_owned())];
+    let mut answers = vec![Ok(true), Err(HelperFailure::RefusedToken)];
     let mut pushed = 0;
 
     let done = with_session_reclaimed(
@@ -736,16 +714,17 @@ fn a_refused_token_is_pushed_again_and_the_gesture_retried() {
 #[test]
 fn a_failure_that_is_not_a_refused_token_pushes_nothing() {
     let mut pushed = 0;
+    let gone = HelperFailure::Lost("io: Peer disconnected".into());
 
     let done = with_session_reclaimed(
-        || Err::<bool, _>("io: Peer disconnected".to_owned()),
+        || Err::<bool, _>(gone.clone()),
         || {
             pushed += 1;
             Ok::<(), String>(())
         },
     );
 
-    assert_eq!(done, Err("io: Peer disconnected".to_owned()));
+    assert_eq!(done, Err(gone));
     assert_eq!(pushed, 0);
 }
 
@@ -756,14 +735,14 @@ fn a_failure_that_is_not_a_refused_token_pushes_nothing() {
 fn a_token_refused_twice_says_how_to_recover() {
     let mut pushed = 0;
 
-    let Err(why) = with_session_reclaimed(
-        || Err::<bool, _>("http status: 401".to_owned()),
+    let Err(HelperFailure::SessionLost(why)) = with_session_reclaimed(
+        || Err::<bool, _>(HelperFailure::RefusedToken),
         || {
             pushed += 1;
             Ok::<(), String>(())
         },
     ) else {
-        panic!("a token refused twice is a failure");
+        panic!("a token refused twice is a lost session");
     };
 
     assert_eq!(pushed, 1, "pushed once, not in a loop");
@@ -776,8 +755,8 @@ fn a_token_refused_twice_says_how_to_recover() {
 /// reason names it rather than the 401 that led to it.
 #[test]
 fn a_token_that_cannot_be_pushed_says_so() {
-    let Err(why) = with_session_reclaimed(
-        || Err::<bool, _>("http status: 401".to_owned()),
+    let Err(HelperFailure::SessionLost(why)) = with_session_reclaimed(
+        || Err::<bool, _>(HelperFailure::RefusedToken),
         || Err("adb: device offline".to_owned()),
     ) else {
         panic!("no token, no gesture");

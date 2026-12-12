@@ -1051,7 +1051,9 @@ impl<H: Host> AdbDevice<H> {
         };
         let base = format!("http://127.0.0.1:{local}");
 
-        let ping = self.read_helper(&format!("{base}/ping"), None)?;
+        let ping = self
+            .read_helper(&format!("{base}/ping"), None)
+            .map_err(|failure| Self::helper_failed(&failure))?;
         let info = HelperInfo::parse(&ping).ok_or_else(|| AdbError::Failed {
             args: "helper ping".into(),
             stderr: "the loopback port answered with something that is not a helper ping".into(),
@@ -1131,54 +1133,64 @@ impl<H: Host> AdbDevice<H> {
         endpoint: &str,
         token: Option<&str>,
         body: &str,
-    ) -> Result<bool, AdbError> {
+    ) -> Result<bool, crate::device::helper::HelperFailure> {
         use crate::device::host::{Method, Request};
-        let answered = self.answered(
-            "helper action",
-            &Request {
-                method: Method::Post,
-                url: endpoint,
-                token,
-                body: Some(body),
-            },
-        )?;
+        let answered = self.answered(&Request {
+            method: Method::Post,
+            url: endpoint,
+            token,
+            body: Some(body),
+        })?;
         Ok(crate::device::helper::Action::was_performed(&answered))
     }
 
     /// Fetch a screen from a helper over the tunnel.
     #[cfg(feature = "http")]
-    fn read_helper(&self, endpoint: &str, token: Option<&str>) -> Result<String, AdbError> {
+    fn read_helper(
+        &self,
+        endpoint: &str,
+        token: Option<&str>,
+    ) -> Result<String, crate::device::helper::HelperFailure> {
         use crate::device::host::{Method, Request};
-        self.answered(
-            "helper",
-            &Request {
-                method: Method::Get,
-                url: endpoint,
-                token,
-                body: None,
-            },
-        )
+        self.answered(&Request {
+            method: Method::Get,
+            url: endpoint,
+            token,
+            body: None,
+        })
     }
 
-    /// The body of a successful answer, or what went wrong as an error.
+    /// The body of a successful answer, or what went wrong.
+    ///
+    /// A 401 is read from the status, so a refused token is told apart from
+    /// a helper that is gone by what the helper said rather than by searching
+    /// an error's words for the number.
     #[cfg(feature = "http")]
     fn answered(
         &self,
-        what: &str,
         request: &crate::device::host::Request<'_>,
-    ) -> Result<String, AdbError> {
-        let failed = |stderr: String| AdbError::Failed {
-            args: what.into(),
-            stderr: stderr.into_boxed_str(),
-        };
+    ) -> Result<String, crate::device::helper::HelperFailure> {
+        use crate::device::helper::HelperFailure;
         let reply = self
             .host
             .ask(request)
-            .map_err(|unreachable| failed(unreachable.to_string()))?;
-        if !(200..300).contains(&reply.status) {
-            return Err(failed(format!("http status: {}", reply.status)));
+            .map_err(|unreachable| HelperFailure::Lost(unreachable.0))?;
+        match reply.status {
+            200..300 => Ok(reply.body),
+            401 => Err(HelperFailure::RefusedToken),
+            status => Err(HelperFailure::Lost(
+                format!("http status: {status}").into_boxed_str(),
+            )),
         }
-        Ok(reply.body)
+    }
+
+    /// A helper failure where the device's own error is wanted.
+    #[cfg(feature = "http")]
+    fn helper_failed(failure: &crate::device::helper::HelperFailure) -> AdbError {
+        AdbError::Failed {
+            args: "helper".into(),
+            stderr: failure.to_string().into_boxed_str(),
+        }
     }
 
     /// Read the navigation mode once and remember it.
@@ -1238,9 +1250,8 @@ impl<H: Host> AdbDevice<H> {
                 // failure means "not yet", and waiting it out is cheaper than
                 // giving up the helper for every remaining step. A refused
                 // token is not that, and waiting would not change it.
-                Err(why)
-                    if !crate::device::helper::Action::was_unauthorized(&why)
-                        && self.reader.forgives_a_failure() =>
+                Err(crate::device::helper::HelperFailure::Lost(_))
+                    if self.reader.forgives_a_failure() =>
                 {
                     self.host.pause(Duration::from_millis(Self::REBIND_MS));
                     // The wait is long enough for another driver to take the

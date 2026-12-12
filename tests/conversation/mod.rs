@@ -160,7 +160,11 @@ impl Host for Conversation {
         // A token push is its own kind of turn: the token is fresh every run,
         // so it is remembered here rather than written in the conversation.
         if line.starts_with("shell am broadcast") {
-            let turn = self.take("push", &format!("adb {line}"));
+            let did = format!(
+                "a token push: {}",
+                line.split(" --es ").next().unwrap_or_default()
+            );
+            let turn = self.take("push", &did);
             let package = turn["push"].as_str().expect("a package");
             let action = format!("{package}.SET_TOKEN");
             let at = args.iter().position(|a| a == "token").map(|i| i + 1);
@@ -173,7 +177,7 @@ impl Host for Conversation {
                     self.0.borrow_mut().tokens.insert(package.to_owned(), token);
                     return Ok(String::new());
                 }
-                _ => self.mismatch(&turn, &format!("adb {line}")),
+                _ => self.mismatch(&turn, &did),
             }
         }
         let turn = self.take("adb", &format!("adb {line}"));
