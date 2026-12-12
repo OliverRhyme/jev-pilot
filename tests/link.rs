@@ -330,3 +330,44 @@ fn many_borrows_still_do_not_end_the_helpers_use() {
     drop(phone);
     conversation.finished();
 }
+
+/// A privileged reader that was started and never answered may still come up
+/// later, and while its UiAutomation is alive `uiautomator dump` answers
+/// `Killed`. So it is ended — client first, then a pause, then the package —
+/// before the CLI is asked to read the screen it could not.
+#[test]
+fn a_privileged_reader_that_never_answers_is_stopped_before_the_cli_reads() {
+    let polls: Vec<String> = (0..20)
+        .map(|_| {
+            r#"{"pause": 250}, {"ask": "GET :40002/ping", "unreachable": "Connection refused"}"#
+                .to_owned()
+        })
+        .collect();
+    let conversation = Conversation::parse(
+        "a privileged reader that never answers",
+        &format!(
+            r#"[
+              {{"include": "attach"}},
+              {{"ask": "GET :40001/dump_xml", "token": "dev.jevpilot.helper", "body_file": "helper/withheld.xml"}},
+              {{"hold": "shell am instrument -w dev.jevpilot.reader/dev.jevpilot.reader.PilotInstrumentation"}},
+              {{"adb": "forward --list", "out": "SERIAL tcp:40001 tcp:18877\nSERIAL tcp:40002 tcp:18878\n"}},
+              {},
+              {{"release": true}},
+              {{"pause": 400}},
+              {{"adb": "shell am force-stop dev.jevpilot.reader"}},
+              {{"adb": "exec-out uiautomator dump --compressed /dev/tty", "out_file": "settings.xml"}}
+            ]"#,
+            polls.join(",\n")
+        ),
+    );
+    let mut phone = AdbDevice::with_host(conversation.clone(), SERIAL)
+        .with_helper()
+        .expect("the device answers");
+
+    let screen = phone.observe().expect("the CLI reads it");
+
+    assert!(screen.worth_acting_on());
+    assert_eq!(phone.reader().borrowed(), 1);
+    drop(phone);
+    conversation.finished();
+}

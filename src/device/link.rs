@@ -352,7 +352,7 @@ impl<H: Host> HelperLink<H> {
     /// Stop what this link started on the device: the privileged reader.
     pub fn close(&mut self, host: &H, adb: &Adb) {
         if let Some(deep) = self.deep.take() {
-            stop(host, adb, deep);
+            stop(host, adb, deep.held);
         }
     }
 
@@ -507,8 +507,24 @@ pub(crate) fn tunnel_to<H: Host>(
 }
 
 /// Start the instrumentation and wait for it to answer.
+///
+/// One that was started and did not come up is stopped before the error is
+/// returned: it may yet come up, and while its UiAutomation is alive
+/// `uiautomator dump`, which the caller turns to next, answers `Killed`.
 fn start_deep_reader<H: Host>(host: &H, adb: &Adb) -> Result<DeepReader<H::Held>, AdbError> {
     let held = host.hold(&adb.instrument_args())?;
+    match come_up(host, adb) {
+        Ok((base, token)) => Ok(DeepReader { base, token, held }),
+        Err(error) => {
+            stop(host, adb, held);
+            Err(error)
+        }
+    }
+}
+
+/// Wait for a started privileged reader to answer, check it is ours, and
+/// give it a token.
+fn come_up<H: Host>(host: &H, adb: &Adb) -> Result<(Box<str>, Token), AdbError> {
     let base = tunnel_to(host, adb, DEEP_PORT)?;
 
     // It has a runtime to start before it can answer.
@@ -545,7 +561,7 @@ fn start_deep_reader<H: Host>(host: &H, adb: &Adb) -> Result<DeepReader<H::Held>
 
     let token = Token::random().map_err(AdbError::Spawn)?;
     host.adb(&adb.push_token_to(READER_PACKAGE, &token))?;
-    Ok(DeepReader { base, token, held })
+    Ok((base, token))
 }
 
 /// Stop the privileged reader: stopping it is asked of the device.
@@ -557,7 +573,7 @@ fn start_deep_reader<H: Host>(host: &H, adb: &Adb) -> Result<DeepReader<H::Held>
 ///
 /// Stopping it kills its process, which is why it has a package of its own:
 /// the accessibility service is not in it, and goes on answering.
-fn stop<H: Host>(host: &H, adb: &Adb, deep: DeepReader<H::Held>) {
+fn stop<H: Host>(host: &H, adb: &Adb, held: H::Held) {
     // The `am instrument -w` client is ended first, and force-stopping
     // the package is the fallback rather than the first move.
     //
@@ -576,7 +592,7 @@ fn stop<H: Host>(host: &H, adb: &Adb, deep: DeepReader<H::Held>) {
     //
     // Ending the client lets ActivityManager tear the instrumentation
     // down, which unregisters properly.
-    host.release(deep.held);
+    host.release(held);
     host.pause(Duration::from_millis(UNREGISTER_MS));
     let _ = host.adb(&adb.stop_instrument_args());
 }
