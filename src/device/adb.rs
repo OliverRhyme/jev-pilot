@@ -5,8 +5,10 @@
 //! quoting, the ASCII limit of `input text` — are testable without a phone.
 
 use crate::act::{Direction, Swipe, SystemAct};
+use crate::device::host::{Host, Machine};
 use crate::snapshot::Point;
 use core::fmt;
+use core::time::Duration;
 
 /// A device reachable over `adb`.
 #[derive(Debug, Clone)]
@@ -682,74 +684,27 @@ pub enum Hierarchy {
 /// anyway, so stopping is asked of the device on the way out.
 #[cfg(feature = "http")]
 #[derive(Debug)]
-struct DeepReader {
+struct DeepReader<Held> {
     endpoint: Box<str>,
     token: Box<str>,
-    child: std::process::Child,
-    stop: Vec<String>,
-}
-
-/// Stopping it is asked of the device.
-///
-/// `am instrument -w` does not return while the reader runs, so the child is
-/// held rather than waited on — but killing that child leaves the
-/// instrumentation running on the device, measured, and a `UiAutomation` left
-/// alive keeps `uiautomator dump` answering `Killed` for every later run.
-///
-/// Stopping it kills its process, which is why it has a package of its own:
-/// the accessibility service is not in it, and goes on answering.
-#[cfg(feature = "http")]
-impl Drop for DeepReader {
-    fn drop(&mut self) {
-        let quietly = |args: &[String]| {
-            let _ = std::process::Command::new("adb")
-                .args(args)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        };
-        // The `am instrument -w` client is ended first, and force-stopping
-        // the package is the fallback rather than the first move.
-        //
-        // Order matters more than it looks. The instrumentation holds a
-        // `UiAutomation`, and that registration lives in the system, not in
-        // the process: force-stopping the process leaves it behind, and a
-        // registered `UiAutomation` unbinds every accessibility service on
-        // the device and refuses every new registration. The device then has
-        // no working accessibility at all — not this helper, not
-        // `uiautomator dump`, not anything else — until the framework is
-        // restarted.
-        //
-        // Observed exactly that: `Bound services:{}` with three services
-        // enabled, and `uiautomator dump` answering
-        // "UiAutomationService ... already registered!".
-        //
-        // Ending the client lets ActivityManager tear the instrumentation
-        // down, which unregisters properly.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        std::thread::sleep(std::time::Duration::from_millis(Self::UNREGISTER_MS));
-        quietly(&self.stop);
-    }
-}
-
-#[cfg(feature = "http")]
-impl DeepReader {
-    /// How long the instrumentation is given to let go of its `UiAutomation`
-    /// before the package is stopped outright.
-    const UNREGISTER_MS: u64 = 400;
+    held: Held,
 }
 
 /// A live Android device driven through the `adb` binary.
+///
+/// The machine it runs on is a [`Host`], [`Machine`] unless a caller says
+/// otherwise, so the whole sequence of reads and gestures can be played
+/// against a scripted host with no phone attached.
 #[derive(Debug)]
-pub struct AdbDevice {
+pub struct AdbDevice<H: Host = Machine> {
+    host: H,
     hierarchy: Hierarchy,
     reader: crate::device::helper::Reader,
     /// Whether the last helper reading showed an application window.
     saw_an_application: bool,
     /// The privileged reader, once a screen has needed one.
     #[cfg(feature = "http")]
-    deep: Option<DeepReader>,
+    deep: Option<DeepReader<H::Held>>,
     /// This run's session token, kept so it can be pushed again.
     ///
     /// The helper holds one token and the last push wins, so another tool
@@ -836,6 +791,14 @@ impl core::error::Error for AdbError {
 }
 
 impl AdbDevice {
+    /// Drive the device with this serial.
+    #[must_use]
+    pub fn new(serial: impl Into<Box<str>>) -> Self {
+        Self::with_host(Machine, serial)
+    }
+}
+
+impl<H: Host> AdbDevice<H> {
     /// How many times a dump is retried before giving up.
     pub const DUMP_ATTEMPTS: u32 = 5;
 
@@ -867,10 +830,16 @@ impl AdbDevice {
     /// the `UiAutomation` connection that suppressed it.
     pub const REBIND_MS: u64 = 1_500;
 
-    /// Drive the device with this serial.
+    /// How long the instrumentation is given to let go of its `UiAutomation`
+    /// before the package is stopped outright.
+    #[cfg(feature = "http")]
+    const UNREGISTER_MS: u64 = 400;
+
+    /// Drive the device with this serial, on this host.
     #[must_use]
-    pub fn new(serial: impl Into<Box<str>>) -> Self {
+    pub fn with_host(host: H, serial: impl Into<Box<str>>) -> Self {
         Self {
+            host,
             hierarchy: Hierarchy::Cli,
             reader: crate::device::helper::Reader::cli("the helper was not asked for"),
             saw_an_application: true,
@@ -916,12 +885,14 @@ impl AdbDevice {
         path: &str,
         token: Option<&str>,
     ) -> Result<Self, AdbError> {
-        let existing = Self::run(&self.adb.forward_list_args())
+        let existing = self
+            .host
+            .adb(&self.adb.forward_list_args())
             .ok()
             .and_then(|listing| self.adb.parse_forward_reuse(&listing, device_port));
         let local = match existing {
             Some(port) => port,
-            None => Self::open_forward(&self.adb, device_port)?,
+            None => self.open_forward(device_port)?,
         };
         Ok(self.reading_from(Hierarchy::Helper {
             endpoint: format!("http://127.0.0.1:{local}{path}").into_boxed_str(),
@@ -931,8 +902,8 @@ impl AdbDevice {
 
     /// Ask adb for a fresh host port tunnelled to `device_port`.
     #[cfg(feature = "http")]
-    fn open_forward(adb: &Adb, device_port: u16) -> Result<u16, AdbError> {
-        let raw = Self::run(&adb.forward_args(device_port))?;
+    fn open_forward(&self, device_port: u16) -> Result<u16, AdbError> {
+        let raw = self.host.adb(&self.adb.forward_args(device_port))?;
         Adb::parse_forward_port(&raw).ok_or_else(|| AdbError::Failed {
             args: "forward tcp:0".into(),
             stderr: format!("adb did not report a host port, said {raw:?}").into_boxed_str(),
@@ -945,9 +916,12 @@ impl AdbDevice {
     /// Returns [`AdbError`] when the device cannot be questioned.
     pub fn helper_provision(&self) -> Result<crate::device::helper::Provision, AdbError> {
         use crate::device::helper::{BUNDLED, Provision};
-        let installed =
-            Adb::parse_version_code(&Self::run(&self.adb.package_info_args(BUNDLED.package))?);
-        let enabled = Self::run(&self.adb.enabled_services_args())?;
+        let installed = Adb::parse_version_code(
+            &self
+                .host
+                .adb(&self.adb.package_info_args(BUNDLED.package))?,
+        );
+        let enabled = self.host.adb(&self.adb.enabled_services_args())?;
         Ok(Provision::assess(installed, &enabled))
     }
 
@@ -983,12 +957,14 @@ impl AdbDevice {
         // an immediate read sees a value that is gone a moment later, so each
         // attempt waits and re-reads before believing it.
         for _ in 0..Self::ENABLE_ATTEMPTS {
-            let current = Self::run(&self.adb.enabled_services_args())?;
+            let current = self.host.adb(&self.adb.enabled_services_args())?;
             let merged = Provision::enabled_services_with_helper(&current);
-            Self::run(&self.adb.set_enabled_services_args(&merged))?;
-            Self::run(&self.adb.enable_accessibility_args())?;
-            std::thread::sleep(std::time::Duration::from_millis(Self::ENABLE_SETTLE_MS));
-            if Provision::helper_enabled(&Self::run(&self.adb.enabled_services_args())?) {
+            self.host
+                .adb(&self.adb.set_enabled_services_args(&merged))?;
+            self.host.adb(&self.adb.enable_accessibility_args())?;
+            self.host
+                .pause(Duration::from_millis(Self::ENABLE_SETTLE_MS));
+            if Provision::helper_enabled(&self.host.adb(&self.adb.enabled_services_args())?) {
                 return Ok(());
             }
         }
@@ -1014,13 +990,16 @@ impl AdbDevice {
     pub fn revive_helper(&self) -> Result<(), AdbError> {
         use crate::device::helper::Provision;
 
-        let current = Self::run(&self.adb.enabled_services_args())?;
+        let current = self.host.adb(&self.adb.enabled_services_args())?;
         let (without, with) = Provision::revival_of(&current);
-        Self::run(&self.adb.set_enabled_services_args(&without))?;
-        std::thread::sleep(std::time::Duration::from_millis(Self::ENABLE_SETTLE_MS));
-        Self::run(&self.adb.set_enabled_services_args(&with))?;
-        Self::run(&self.adb.enable_accessibility_args())?;
-        std::thread::sleep(std::time::Duration::from_millis(Self::ENABLE_SETTLE_MS));
+        self.host
+            .adb(&self.adb.set_enabled_services_args(&without))?;
+        self.host
+            .pause(Duration::from_millis(Self::ENABLE_SETTLE_MS));
+        self.host.adb(&self.adb.set_enabled_services_args(&with))?;
+        self.host.adb(&self.adb.enable_accessibility_args())?;
+        self.host
+            .pause(Duration::from_millis(Self::ENABLE_SETTLE_MS));
         Ok(())
     }
 
@@ -1028,7 +1007,9 @@ impl AdbDevice {
     fn install(&self, package: &str, version: u32, apk: &[u8]) -> Result<(), AdbError> {
         let staged = std::env::temp_dir().join(format!("{package}-{version}.apk"));
         std::fs::write(&staged, apk).map_err(AdbError::Spawn)?;
-        let outcome = Self::run(&self.adb.install_args(&staged.to_string_lossy()));
+        let outcome = self
+            .host
+            .adb(&self.adb.install_args(&staged.to_string_lossy()));
         let _ = std::fs::remove_file(&staged);
         outcome.map(|_| ())
     }
@@ -1049,19 +1030,28 @@ impl AdbDevice {
     /// Returns [`AdbError`] when the helper is absent, is something else, or
     /// speaks another protocol.
     #[cfg(feature = "http")]
-    pub fn through_jev_helper(self) -> Result<Self, AdbError> {
+    pub fn through_jev_helper(mut self) -> Result<Self, AdbError> {
+        self.attach_jev_helper()?;
+        Ok(self)
+    }
+
+    /// Attach this device to its helper: see [`Self::through_jev_helper`].
+    #[cfg(feature = "http")]
+    fn attach_jev_helper(&mut self) -> Result<(), AdbError> {
         use crate::device::helper::{DEVICE_PORT, DUMP_PATH, HelperInfo, Token};
 
-        let local = match Self::run(&self.adb.forward_list_args())
+        let local = match self
+            .host
+            .adb(&self.adb.forward_list_args())
             .ok()
             .and_then(|listing| self.adb.parse_forward_reuse(&listing, DEVICE_PORT))
         {
             Some(port) => port,
-            None => Self::open_forward(&self.adb, DEVICE_PORT)?,
+            None => self.open_forward(DEVICE_PORT)?,
         };
         let base = format!("http://127.0.0.1:{local}");
 
-        let ping = Self::read_helper(&format!("{base}/ping"), None)?;
+        let ping = self.read_helper(&format!("{base}/ping"), None)?;
         let info = HelperInfo::parse(&ping).ok_or_else(|| AdbError::Failed {
             args: "helper ping".into(),
             stderr: "the loopback port answered with something that is not a helper ping".into(),
@@ -1080,16 +1070,16 @@ impl AdbDevice {
         }
 
         let token = Token::random().map_err(AdbError::Spawn)?;
-        Self::run(&self.adb.push_token_args(&token))?;
+        self.host.adb(&self.adb.push_token_args(&token))?;
 
         let endpoint = format!("{base}{DUMP_PATH}").into_boxed_str();
-        let mut device = self.reading_from(Hierarchy::Helper {
+        self.hierarchy = Hierarchy::Helper {
             endpoint,
             token: Some(Box::from(token.expose())),
-        });
-        device.session = Some(token);
-        device.reader = crate::device::helper::Reader::helper();
-        Ok(device)
+        };
+        self.session = Some(token);
+        self.reader = crate::device::helper::Reader::helper();
+        Ok(())
     }
 
     /// Read through the helper when this device has a usable one, and through
@@ -1102,37 +1092,25 @@ impl AdbDevice {
     /// # Errors
     /// Returns [`AdbError`] only when the device itself cannot be reached.
     #[cfg(feature = "http")]
-    pub fn with_helper(self) -> Result<Self, AdbError> {
+    pub fn with_helper(mut self) -> Result<Self, AdbError> {
         use crate::device::helper::Reader;
 
         let provision = self.helper_provision()?;
         if !provision.is_ready() {
-            let why = provision.advice();
-            return Ok(Self {
-                reader: Reader::cli(why),
-                ..self
-            });
+            self.reader = Reader::cli(provision.advice());
+            return Ok(self);
         }
-        let serial = self.adb.serial().to_owned();
         // A helper the device reports as ready and which does not answer has
         // been left unbound by a killed process. Rebinding it is cheaper than
         // a whole run at 2.5s a screen.
-        if let Ok(attached) = self.through_jev_helper() {
-            return Ok(attached);
+        if self.attach_jev_helper().is_ok() {
+            return Ok(self);
         }
-        let revived = AdbDevice::new(serial.clone())
-            .revive_helper()
-            .and_then(|()| AdbDevice::new(serial.clone()).through_jev_helper());
-        match revived {
-            Ok(attached) => Ok(attached),
-            Err(error) => {
-                let why = format!("helper did not answer: {error}");
-                Ok(Self {
-                    reader: Reader::cli(why),
-                    ..AdbDevice::new(serial)
-                })
-            }
+        let revived = self.revive_helper().and_then(|()| self.attach_jev_helper());
+        if let Err(error) = revived {
+            self.reader = Reader::cli(format!("helper did not answer: {error}"));
         }
+        Ok(self)
     }
 
     /// Where this device is reading screens from, and why.
@@ -1148,66 +1126,59 @@ impl AdbDevice {
     /// different things: a refusal says this gesture is unsupported on this
     /// screen and says nothing about the reader.
     #[cfg(feature = "http")]
-    fn post_action(endpoint: &str, token: Option<&str>, body: &str) -> Result<bool, AdbError> {
-        let mut request = ureq::post(endpoint).header("Content-Type", "application/json");
-        if let Some(token) = token {
-            request = request.header(crate::device::helper::TOKEN_HEADER, token);
-        }
-        let failed = |error: &dyn core::fmt::Display| AdbError::Failed {
-            args: "helper action".into(),
-            stderr: error.to_string().into_boxed_str(),
-        };
-        let mut response = request.send(body).map_err(|error| failed(&error))?;
-        let answered = response
-            .body_mut()
-            .read_to_string()
-            .map_err(|error| failed(&error))?;
+    fn post_action(
+        &self,
+        endpoint: &str,
+        token: Option<&str>,
+        body: &str,
+    ) -> Result<bool, AdbError> {
+        use crate::device::host::{Method, Request};
+        let answered = self.answered(
+            "helper action",
+            &Request {
+                method: Method::Post,
+                url: endpoint,
+                token,
+                body: Some(body),
+            },
+        )?;
         Ok(crate::device::helper::Action::was_performed(&answered))
     }
 
     /// Fetch a screen from a helper over the tunnel.
     #[cfg(feature = "http")]
-    fn read_helper(endpoint: &str, token: Option<&str>) -> Result<String, AdbError> {
-        let mut request = ureq::get(endpoint);
-        if let Some(token) = token {
-            request = request.header(crate::device::helper::TOKEN_HEADER, token);
-        }
-        let mut response = request.call().map_err(|error| AdbError::Failed {
-            args: "helper".into(),
-            stderr: error.to_string().into_boxed_str(),
-        })?;
-        response
-            .body_mut()
-            .read_to_string()
-            .map_err(|error| AdbError::Failed {
-                args: "helper".into(),
-                stderr: error.to_string().into_boxed_str(),
-            })
+    fn read_helper(&self, endpoint: &str, token: Option<&str>) -> Result<String, AdbError> {
+        use crate::device::host::{Method, Request};
+        self.answered(
+            "helper",
+            &Request {
+                method: Method::Get,
+                url: endpoint,
+                token,
+                body: None,
+            },
+        )
     }
 
-    /// Run one invocation and return its stdout.
-    fn run(args: &[String]) -> Result<String, AdbError> {
-        let output = std::process::Command::new("adb")
-            .args(args)
-            .output()
-            .map_err(AdbError::Spawn)?;
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        // Classified first: the status alone does not say whether a dump is
-        // usable, and for these two the prose is the more reliable signal.
-        match Adb::classify_stderr(&stderr) {
-            Some(DumpFailure::NoActiveWindow) => return Err(AdbError::NoActiveWindow),
-            Some(DumpFailure::NeverSettled) => {
-                return Err(AdbError::NeverSettled { attempts: 1 });
-            }
-            None => {}
+    /// The body of a successful answer, or what went wrong as an error.
+    #[cfg(feature = "http")]
+    fn answered(
+        &self,
+        what: &str,
+        request: &crate::device::host::Request<'_>,
+    ) -> Result<String, AdbError> {
+        let failed = |stderr: String| AdbError::Failed {
+            args: what.into(),
+            stderr: stderr.into_boxed_str(),
+        };
+        let reply = self
+            .host
+            .ask(request)
+            .map_err(|unreachable| failed(unreachable.to_string()))?;
+        if !(200..300).contains(&reply.status) {
+            return Err(failed(format!("http status: {}", reply.status)));
         }
-        if !output.status.success() {
-            return Err(AdbError::Failed {
-                args: args.join(" ").into_boxed_str(),
-                stderr: stderr.into_boxed_str(),
-            });
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(reply.body)
     }
 
     /// Read the navigation mode once and remember it.
@@ -1215,7 +1186,7 @@ impl AdbDevice {
         if let Some(known) = self.navigation {
             return Ok(known);
         }
-        let raw = Self::run(&self.adb.navigation_args())?;
+        let raw = self.host.adb(&self.adb.navigation_args())?;
         let mode = Navigation::from_setting(&raw);
         self.navigation = Some(mode);
         Ok(mode)
@@ -1226,7 +1197,7 @@ impl AdbDevice {
         if let Some(known) = self.size {
             return Ok(known);
         }
-        let raw = Self::run(&self.adb.size_args())?;
+        let raw = self.host.adb(&self.adb.size_args())?;
         // Not defaulted. Every gesture is computed from this, so guessing a
         // size sends swipes to coordinates that belong to a different display —
         // off-screen, or into the system edge-back zone — while `perform` still
@@ -1251,7 +1222,7 @@ impl AdbDevice {
             // Another tool took the session: push ours again rather than give
             // up a helper that is working perfectly well.
             let read = crate::device::helper::with_session_reclaimed(
-                || Self::read_helper(&endpoint, token.as_deref()),
+                || self.read_helper(&endpoint, token.as_deref()),
                 || self.push_session(),
             );
             match read {
@@ -1271,8 +1242,8 @@ impl AdbDevice {
                     if !crate::device::helper::Action::was_unauthorized(&why)
                         && self.reader.forgives_a_failure() =>
                 {
-                    std::thread::sleep(std::time::Duration::from_millis(Self::REBIND_MS));
-                    match Self::read_helper(&endpoint, token.as_deref()) {
+                    self.host.pause(Duration::from_millis(Self::REBIND_MS));
+                    match self.read_helper(&endpoint, token.as_deref()) {
                         Ok(raw) => {
                             self.saw_an_application = Adb::shows_an_application(&raw);
                             if self.saw_an_application {
@@ -1306,7 +1277,7 @@ impl AdbDevice {
                 stderr: "no session token to push".into(),
             });
         };
-        Self::run(&self.adb.push_token_args(token)).map(|_| ())
+        self.host.adb(&self.adb.push_token_args(token)).map(|_| ())
     }
 
     /// Parse a hierarchy document as this platform describes screens.
@@ -1338,7 +1309,7 @@ impl AdbDevice {
         }
         let reader = self.deep.as_ref()?;
         let (endpoint, token) = (reader.endpoint.clone(), reader.token.clone());
-        match Self::read_helper(&endpoint, Some(&token)) {
+        match self.read_helper(&endpoint, Some(&token)) {
             Ok(raw) => Some(self.parse(&raw)),
             // Not fatal, for the same reason failing to start it is not: the
             // CLI reads these screens too, slower. The instrumentation is a
@@ -1347,7 +1318,9 @@ impl AdbDevice {
             // slower ones that were still working.
             Err(error) => {
                 eprintln!("jev-pilot: the privileged reader stopped answering: {error}");
-                self.deep = None;
+                if let Some(deep) = self.deep.take() {
+                    self.stop_deep_reader(deep);
+                }
                 None
             }
         }
@@ -1355,30 +1328,27 @@ impl AdbDevice {
 
     /// Start the instrumentation and wait for it to answer.
     #[cfg(feature = "http")]
-    fn start_deep_reader(&mut self) -> Result<DeepReader, AdbError> {
+    fn start_deep_reader(&mut self) -> Result<DeepReader<H::Held>, AdbError> {
         use crate::device::helper::{DEEP_PORT, DUMP_PATH, HelperInfo, Token};
 
-        let child = std::process::Command::new("adb")
-            .args(self.adb.instrument_args())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(AdbError::Spawn)?;
+        let held = self.host.hold(&self.adb.instrument_args())?;
 
-        let local = match Self::run(&self.adb.forward_list_args())
+        let local = match self
+            .host
+            .adb(&self.adb.forward_list_args())
             .ok()
             .and_then(|listing| self.adb.parse_forward_reuse(&listing, DEEP_PORT))
         {
             Some(port) => port,
-            None => Self::open_forward(&self.adb, DEEP_PORT)?,
+            None => self.open_forward(DEEP_PORT)?,
         };
         let base = format!("http://127.0.0.1:{local}");
 
         // It has a runtime to start before it can answer.
         let mut info = None;
         for _ in 0..Self::DEEP_ATTEMPTS {
-            std::thread::sleep(std::time::Duration::from_millis(Self::DEEP_POLL_MS));
-            if let Ok(ping) = Self::read_helper(&format!("{base}/ping"), None)
+            self.host.pause(Duration::from_millis(Self::DEEP_POLL_MS));
+            if let Ok(ping) = self.read_helper(&format!("{base}/ping"), None)
                 && let Some(parsed) = HelperInfo::parse(&ping)
             {
                 info = Some(parsed);
@@ -1397,7 +1367,7 @@ impl AdbDevice {
         }
 
         let token = Token::random().map_err(AdbError::Spawn)?;
-        Self::run(
+        self.host.adb(
             &self
                 .adb
                 .push_token_to(crate::device::helper::READER_PACKAGE, &token),
@@ -1406,9 +1376,42 @@ impl AdbDevice {
         Ok(DeepReader {
             endpoint: format!("{base}{DUMP_PATH}").into_boxed_str(),
             token: Box::from(token.expose()),
-            child,
-            stop: self.adb.stop_instrument_args(),
+            held,
         })
+    }
+
+    /// Stop the privileged reader: stopping it is asked of the device.
+    ///
+    /// `am instrument -w` does not return while the reader runs, so the child is
+    /// held rather than waited on — but killing that child leaves the
+    /// instrumentation running on the device, measured, and a `UiAutomation` left
+    /// alive keeps `uiautomator dump` answering `Killed` for every later run.
+    ///
+    /// Stopping it kills its process, which is why it has a package of its own:
+    /// the accessibility service is not in it, and goes on answering.
+    #[cfg(feature = "http")]
+    fn stop_deep_reader(&self, deep: DeepReader<H::Held>) {
+        // The `am instrument -w` client is ended first, and force-stopping
+        // the package is the fallback rather than the first move.
+        //
+        // Order matters more than it looks. The instrumentation holds a
+        // `UiAutomation`, and that registration lives in the system, not in
+        // the process: force-stopping the process leaves it behind, and a
+        // registered `UiAutomation` unbinds every accessibility service on
+        // the device and refuses every new registration. The device then has
+        // no working accessibility at all — not this helper, not
+        // `uiautomator dump`, not anything else — until the framework is
+        // restarted.
+        //
+        // Observed exactly that: `Bound services:{}` with three services
+        // enabled, and `uiautomator dump` answering
+        // "UiAutomationService ... already registered!".
+        //
+        // Ending the client lets ActivityManager tear the instrumentation
+        // down, which unregisters properly.
+        self.host.release(deep.held);
+        self.host.pause(Duration::from_millis(Self::UNREGISTER_MS));
+        let _ = self.host.adb(&self.adb.stop_instrument_args());
     }
 
     /// One reading through `uiautomator dump`, whatever the helper is doing.
@@ -1416,11 +1419,12 @@ impl AdbDevice {
         let args = self.adb.dump_args();
         let mut last_settled_failure = None;
         for attempt in 1..=self.dump_attempts {
-            match Self::run(&args) {
+            match self.host.adb(&args) {
                 Ok(raw) => return self.parse(&raw),
                 Err(AdbError::NeverSettled { .. }) => {
                     last_settled_failure = Some(attempt);
-                    std::thread::sleep(std::time::Duration::from_millis(300 * u64::from(attempt)));
+                    self.host
+                        .pause(Duration::from_millis(300 * u64::from(attempt)));
                 }
                 Err(other) => return Err(other),
             }
@@ -1431,7 +1435,18 @@ impl AdbDevice {
     }
 }
 
-impl super::Device for AdbDevice {
+/// The privileged reader is stopped on the way out, through the host, so the
+/// order it is stopped in is part of what a scripted run can check.
+impl<H: Host> Drop for AdbDevice<H> {
+    fn drop(&mut self) {
+        #[cfg(feature = "http")]
+        if let Some(deep) = self.deep.take() {
+            self.stop_deep_reader(deep);
+        }
+    }
+}
+
+impl<H: Host> super::Device for AdbDevice<H> {
     type Error = AdbError;
 
     /// Read the screen, retrying while it is still animating.
@@ -1467,7 +1482,7 @@ impl super::Device for AdbDevice {
             if !self.saw_an_application && !self.reader.rebinding() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(
+            self.host.pause(Duration::from_millis(
                 Self::EMPTY_BACKOFF_MS * u64::from(attempt),
             ));
             blank = self.read_screen()?;
@@ -1514,7 +1529,8 @@ impl super::Device for AdbDevice {
         // `adb` round trip on every step if the negative is not remembered.
         self.home_screen
             .get_or_init(|| {
-                Self::run(&self.adb.home_screen_args())
+                self.host
+                    .adb(&self.adb.home_screen_args())
                     .ok()
                     .and_then(|raw| Adb::parse_home_screen(&raw))
             })
@@ -1529,7 +1545,7 @@ impl super::Device for AdbDevice {
         // and the keyboard to come up, which is a transition like any other.
         if let super::Command::TypeText { at, .. } = command {
             self.perform(&super::Command::Tap(*at))?;
-            std::thread::sleep(std::time::Duration::from_millis(Self::FOCUS_MS));
+            self.host.pause(Duration::from_millis(Self::FOCUS_MS));
         }
 
         // A gesture through the helper is dispatched in-process; through the
@@ -1551,7 +1567,7 @@ impl super::Device for AdbDevice {
                 // Another tool on the same device takes the session by pushing
                 // its own token; pushing ours again wins it back, as reads do.
                 match crate::device::helper::with_session_reclaimed(
-                    || Self::post_action(&endpoint, token.as_deref(), action.body()),
+                    || self.post_action(&endpoint, token.as_deref(), action.body()),
                     || self.push_session(),
                 ) {
                     Ok(true) => return Ok(()),
@@ -1573,7 +1589,7 @@ impl super::Device for AdbDevice {
             super::Command::Tap(point) => self.adb.tap_args(*point),
             super::Command::TypeText { text, .. } => {
                 let typing = self.adb.type_text_args(text).map_err(AdbError::Text)?;
-                Self::run(&self.adb.clear_field_args())?;
+                self.host.adb(&self.adb.clear_field_args())?;
                 typing
             }
             // Gesture navigation has no recents key binding, so the key event
@@ -1600,7 +1616,7 @@ impl super::Device for AdbDevice {
             // retries around uiautomator's own idle wait, so this only has to
             // outlast a transition the model judged worth waiting out.
             super::Command::Settle => {
-                std::thread::sleep(std::time::Duration::from_millis(Self::SETTLE_MS));
+                self.host.pause(Duration::from_millis(Self::SETTLE_MS));
                 return Ok(());
             }
             // Android offers no force-touch preview, and the platform does not
@@ -1631,6 +1647,6 @@ impl super::Device for AdbDevice {
                 return Err(AdbError::Unsupported { gesture: "dialog" });
             }
         };
-        Self::run(&args).map(|_| ())
+        self.host.adb(&args).map(|_| ())
     }
 }
