@@ -241,13 +241,13 @@ async fn a_new_run_starts_at_an_empty_desk() {
         "an answer meant for the last run"
     );
     assert!(matches!(
-        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None).await,
+        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None, || None).await,
         Waited::StillGoing,
     ));
     assert!(
-        status_of(&desk).starts_with("no steps yet"),
+        status_of(&desk, None).starts_with("no steps yet"),
         "{}",
-        status_of(&desk)
+        status_of(&desk, None)
     );
 }
 
@@ -302,14 +302,14 @@ async fn a_call_waits_until_the_run_wants_something() {
 
     // Nothing yet, so it comes back having waited rather than hanging for ever.
     assert!(matches!(
-        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None).await,
+        until_it_wants_something(&desk, std::time::Duration::from_millis(120), None, || None).await,
         Waited::StillGoing,
     ));
 
     // The run asks, and the question is the answer to the call.
     std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
     let Waited::Asking(question) =
-        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None).await
+        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None, || None).await
     else {
         panic!("it should come back with the question");
     };
@@ -332,7 +332,7 @@ async fn a_call_stops_waiting_once_the_run_is_over() {
     .expect("a log");
 
     let Waited::Ended(how) =
-        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None).await
+        until_it_wants_something(&desk, std::time::Duration::from_secs(2), None, || None).await
     else {
         panic!("it should come back saying it is over");
     };
@@ -354,7 +354,7 @@ fn a_status_says_how_a_finished_run_went() {
     )
     .expect("a log");
 
-    let said = jev_pilot::mcp::status_of(&desk);
+    let said = jev_pilot::mcp::status_of(&desk, None);
     assert!(said.contains("OutOfSteps"), "got {said}");
     assert!(
         said.contains("{\"step\":1}"),
@@ -379,14 +379,25 @@ async fn answering_does_not_come_back_with_the_question_it_answered() {
     // The run has not picked the answer up yet, so the stale question is still
     // there. Waiting on it should not report it.
     assert!(matches!(
-        until_it_wants_something(&desk, std::time::Duration::from_millis(120), Some(asked)).await,
+        until_it_wants_something(
+            &desk,
+            std::time::Duration::from_millis(120),
+            Some(asked),
+            || None
+        )
+        .await,
         Waited::StillGoing,
     ));
 
     // A different question is a real one.
     std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action","step":4}"#).expect("asked");
-    let Waited::Asking(question) =
-        until_it_wants_something(&desk, std::time::Duration::from_secs(2), Some(asked)).await
+    let Waited::Asking(question) = until_it_wants_something(
+        &desk,
+        std::time::Duration::from_secs(2),
+        Some(asked),
+        || None,
+    )
+    .await
     else {
         panic!("the next question should come back");
     };
@@ -882,4 +893,117 @@ fn the_guidance_explains_secret_references() {
     assert!(guidance.contains("secret:<name>"), "{guidance}");
     assert!(guidance.contains("never"), "{guidance}");
     assert!(guidance.contains("jev-pilot secret set"), "{guidance}");
+}
+
+/// A run that dies without an ending, because the command line refused it or
+/// the device or browser could not be reached, is over. Waiting on it as if it
+/// were working left the caller waiting 45 seconds to hear "still working"
+/// about a process that was gone. The reason is in what it said, so the
+/// caller is shown that.
+#[tokio::test]
+async fn a_run_that_dies_without_an_ending_is_reported_over() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("died");
+    std::fs::write(desk.join("run.log"), "jev-pilot: no device is attached\n").expect("a log");
+    let _ = std::fs::remove_file(desk.join("ask.json"));
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let started = std::time::Instant::now();
+    let Waited::Ended(how) =
+        until_it_wants_something(&desk, std::time::Duration::from_secs(5), None, || {
+            Some(status)
+        })
+        .await
+    else {
+        panic!("a dead run is over");
+    };
+
+    assert!(how.contains("no device is attached"), "{how}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "it waited"
+    );
+}
+
+/// A question left by a run that has died is not a question: nobody is there
+/// to read the answer.
+#[tokio::test]
+async fn a_dead_run_s_question_is_not_handed_out() {
+    use jev_pilot::mcp::{Waited, until_it_wants_something};
+
+    let desk = scratch_desk("died-asking");
+    std::fs::write(desk.join("run.log"), "jev-pilot: killed\n").expect("a log");
+    std::fs::write(desk.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let waited = until_it_wants_something(&desk, std::time::Duration::from_secs(1), None, || {
+        Some(status)
+    })
+    .await;
+
+    assert!(matches!(waited, Waited::Ended(_)), "{waited:?}");
+}
+
+/// A run that has ended no longer holds its device, but it can still be asked
+/// how it went until the next run there starts. Forgotten the moment it
+/// exited, a run_status afterwards said no run was in flight, and the ending
+/// reached only a call that happened to be waiting at that moment.
+#[test]
+fn a_finished_run_can_still_say_how_it_went() {
+    let mut sessions = finished_with("abc123");
+
+    assert_eq!(sessions.still_running(), Vec::<String>::new());
+    assert_eq!(sessions.known(), ["abc123"]);
+    assert!(sessions.desk_of("abc123").is_some());
+    assert!(sessions.exited("abc123").is_some());
+}
+
+/// A status of a run that died with no ending says it is over, and why.
+#[test]
+fn a_status_says_a_dead_run_is_over() {
+    let desk = scratch_desk("died-status");
+    let _ = std::fs::remove_file(desk.join("ask.json"));
+    let _ = std::fs::remove_file(desk.join("steps.jsonl"));
+    std::fs::write(desk.join("run.log"), "jev-pilot: the judge failed\n").expect("a log");
+    let status = std::process::Command::new("false")
+        .status()
+        .expect("false runs");
+
+    let said = jev_pilot::mcp::status_of(&desk, Some(status));
+
+    assert!(said.contains("it is over"), "{said}");
+    assert!(said.contains("the judge failed"), "{said}");
+}
+
+/// A run the command line would refuse is refused before it starts, in the
+/// command line's own words. Started anyway, it exited at once with no
+/// ending, and the caller heard nothing useful.
+#[test]
+fn a_run_the_command_line_would_refuse_is_refused_before_it_starts() {
+    let said = invocation("start_run", &json!({"goal": "open settings", "steps": 0}))
+        .expect_err("no steps is no run");
+    assert!(said.contains("--steps"), "{said}");
+
+    let said = invocation("start_run", &json!({"goal": "open settings", "floor": 1.5}))
+        .expect_err("a floor above one");
+    assert!(said.contains("--floor"), "{said}");
+}
+
+/// Words for a field go over as `field=words`, split at the first `=`, so a
+/// field name holding one would be typed into the wrong field with the wrong
+/// words. It is refused instead.
+#[test]
+fn a_field_name_holding_an_equals_sign_is_refused_not_split() {
+    let said = invocation(
+        "start_run",
+        &json!({"goal": "sign in", "text": {"a=b": "c"}}),
+    )
+    .expect_err("refused");
+
+    assert!(said.contains("a=b"), "{said}");
 }

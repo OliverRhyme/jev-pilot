@@ -197,10 +197,20 @@ impl Pilot {
         }
     }
 
-    /// Which run a call is about, given what it said and what is in flight.
+    /// A way to ask, while waiting, whether a run's process has ended.
+    ///
+    /// The lock is taken for each look and given back at once, never held
+    /// across the wait.
+    fn watch(&self, run: &str) -> impl FnMut() -> Option<std::process::ExitStatus> + use<> {
+        let sessions = Arc::clone(&self.sessions);
+        let run = run.to_owned();
+        move || sessions.lock().ok()?.exited(&run)
+    }
+
+    /// Which run a call is about, given what it said and what is known.
     fn resolve(&self, device: Option<&str>) -> Result<String, String> {
-        let mut sessions = self.sessions.lock().map_err(|_| poisoned())?;
-        let running = sessions.still_running();
+        let sessions = self.sessions.lock().map_err(|_| poisoned())?;
+        let running = sessions.known();
         which_run(
             device,
             &running.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -305,9 +315,10 @@ impl Pilot {
             Ok(run) => run,
             Err(said) => return Ok(said),
         };
+        let exited = self.watch(&name);
         Ok(waited(
             &name,
-            until_it_wants_something(&desk, patience(), None).await,
+            until_it_wants_something(&desk, patience(), None, exited).await,
         ))
     }
 
@@ -385,12 +396,13 @@ impl Pilot {
             Ok(run) => run,
             Err(said) => return Ok(refused(&said)),
         };
-        let Ok(sessions) = self.sessions.lock() else {
+        let Ok(mut sessions) = self.sessions.lock() else {
             return Ok(refused(&poisoned()));
         };
+        let exited = sessions.exited(&run);
         match sessions.desk_of(&run) {
             Some(desk) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                status_of(desk),
+                status_of(desk, exited),
             )])),
             None => Ok(refused(&format!("no run on {run}"))),
         }
@@ -430,9 +442,10 @@ impl Pilot {
         };
         // Waited on for the same reason as starting one: the next question
         // arrives as the result of the answer that led to it.
+        let exited = self.watch(&run);
         Ok(waited(
             &run,
-            until_it_wants_something(&desk, patience(), asked.as_deref()).await,
+            until_it_wants_something(&desk, patience(), asked.as_deref(), exited).await,
         ))
     }
 
@@ -452,6 +465,14 @@ impl Pilot {
             return Err(refused(&format!("no run on {run}")));
         };
         let desk = desk.to_path_buf();
+        // An answer to a run that has gone would sit on its desk until the
+        // next run there read it as its own.
+        if let Some(status) = sessions.exited(run) {
+            return Err(refused(&format!(
+                "the run on {run} is over, so there is nothing to answer.\n\n{}",
+                how_it_ended(&desk, Some(status)).unwrap_or_default()
+            )));
+        }
         // Read before the answer is written: this is the question being
         // answered, and waiting must not hand it back as a new one.
         let asked = std::fs::read_to_string(desk.join("ask.json")).ok();
@@ -712,9 +733,16 @@ pub async fn until_it_wants_something(
     desk: &std::path::Path,
     patience: std::time::Duration,
     answered: Option<&str>,
+    mut exited: impl FnMut() -> Option<std::process::ExitStatus>,
 ) -> Waited {
     let deadline = std::time::Instant::now() + patience;
     loop {
+        // First, because a run that has gone says nothing more: a question it
+        // left has nobody to read the answer, and one that died without an
+        // ending would otherwise be waited on as if it were working.
+        if let Some(status) = exited() {
+            return Waited::Ended(how_it_ended(desk, Some(status)).unwrap_or_default());
+        }
         // `ask.json` is written when a run stops to ask and taken away once it
         // has been answered, so its being there is the question.
         if let Ok(question) = std::fs::read_to_string(desk.join("ask.json"))
@@ -731,6 +759,34 @@ pub async fn until_it_wants_something(
         tokio::time::sleep(std::time::Duration::from_millis(LOOKED_AT_EVERY_MS)).await;
     }
 }
+
+/// How a run ended, if it has: the ending it printed, or, for a process that
+/// is gone without printing one, its exit and the last of what it said.
+///
+/// A run refused by the command line, one whose device or browser could not
+/// be reached, and one that failed mid-way all exit without an ending line,
+/// and the reason is in their last words.
+fn how_it_ended(
+    desk: &std::path::Path,
+    exited: Option<std::process::ExitStatus>,
+) -> Option<String> {
+    ended(desk).or_else(|| {
+        exited.map(|status| {
+            let said = std::fs::read_to_string(desk.join("run.log")).unwrap_or_default();
+            let lines: Vec<&str> = said.lines().collect();
+            let tail = lines[lines.len().saturating_sub(LAST_WORDS)..].join("\n");
+            let tail = if tail.trim().is_empty() {
+                "(it said nothing)".to_owned()
+            } else {
+                tail
+            };
+            format!("it stopped without finishing ({status}). The last of what it said:\n{tail}")
+        })
+    })
+}
+
+/// How many lines of a dead run's log are shown.
+const LAST_WORDS: usize = 20;
 
 /// How a run ended, if it has.
 ///
@@ -871,14 +927,7 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
                 args.push("--accept".to_owned());
                 args.push(claim.to_owned());
             }
-            if let Some(words) = arguments.get("text").and_then(serde_json::Value::as_object) {
-                for (field, said) in words {
-                    if let Some(said) = said.as_str() {
-                        args.push("--text".to_owned());
-                        args.push(format!("{field}={said}"));
-                    }
-                }
-            }
+            text_flags(arguments.get("text"), &mut args)?;
             for step in strings(arguments.get("plan")) {
                 args.push("--then".to_owned());
                 args.push(step.to_owned());
@@ -902,12 +951,39 @@ pub fn invocation(tool: &str, arguments: &serde_json::Value) -> Result<Vec<Strin
         }
         _ => return Err(format!("{tool} is not a tool this server has")),
     }
+    // Read by the same parser the run will use, so what it would refuse is
+    // refused here, before anything starts. Started anyway, it exits at once
+    // with nothing a caller is shown but a wait.
+    crate::cli::parse(args.iter().cloned())
+        .map_err(|error| format!("jev-pilot would refuse this: {error}"))?;
     Ok(args)
 }
 
 /// How long a look at an attached browser waits for the owner to click Allow,
 /// in seconds.
 const ALLOW_WAIT_FOR_A_LOOK: u64 = 40;
+
+/// The command line's `--text` flags for a `text` argument.
+///
+/// Sent as `field=words` and split at the first `=`, so a field name
+/// holding one would put the wrong words in the wrong field; it is refused.
+fn text_flags(text: Option<&serde_json::Value>, args: &mut Vec<String>) -> Result<(), String> {
+    let Some(words) = text.and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    for (field, said) in words {
+        if field.contains('=') {
+            return Err(format!(
+                "a field name cannot contain '=': {field:?} would be read as another field"
+            ));
+        }
+        if let Some(said) = said.as_str() {
+            args.push("--text".to_owned());
+            args.push(format!("{field}={said}"));
+        }
+    }
+    Ok(())
+}
 
 /// The strings in a JSON array, skipping anything else.
 fn strings(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
@@ -1091,7 +1167,7 @@ fn run_pilot(args: &[String]) -> std::io::Result<String> {
 
 /// How a run is getting on, as far as its desk can say.
 #[must_use]
-pub fn status_of(desk: &std::path::Path) -> String {
+pub fn status_of(desk: &std::path::Path, exited: Option<std::process::ExitStatus>) -> String {
     let mut said = String::new();
     match std::fs::read_to_string(desk.join("steps.jsonl")) {
         Ok(steps) if !steps.trim().is_empty() => {
@@ -1102,10 +1178,15 @@ pub fn status_of(desk: &std::path::Path) -> String {
     }
     // `ask.json` is written when a run stops to ask and removed when it is
     // answered, so its presence is the question.
-    if let Ok(asking) = std::fs::read_to_string(desk.join("ask.json")) {
+    // A question left by a process that has gone has nobody to answer it.
+    if let Some(asking) = exited
+        .is_none()
+        .then(|| std::fs::read_to_string(desk.join("ask.json")).ok())
+        .flatten()
+    {
         said.push_str("\nit is waiting for an answer:\n");
         said.push_str(&asking);
-    } else if let Some(how) = ended(desk) {
+    } else if let Some(how) = how_it_ended(desk, exited) {
         said.push_str("\nit is over:\n");
         said.push_str(&how);
         said.push('\n');
@@ -1130,8 +1211,27 @@ impl Sessions {
     /// Asked rather than remembered, because a run ends on its own: the child
     /// is reaped here, so a finished run stops holding its device.
     pub fn still_running(&mut self) -> Vec<String> {
-        self.runs.retain(|_, run| !run.finished());
+        self.runs
+            .iter_mut()
+            .filter_map(|(name, run)| (!run.finished()).then(|| name.clone()))
+            .collect()
+    }
+
+    /// Every run this server knows of, going or not.
+    ///
+    /// A run that has ended is kept until the next run on its device starts
+    /// or it is stopped, so it can still be asked how it went. Forgotten the
+    /// moment it exited, its ending reached only a call that happened to be
+    /// waiting on it at that moment.
+    #[must_use]
+    pub fn known(&self) -> Vec<String> {
         self.runs.keys().cloned().collect()
+    }
+
+    /// How a run's process ended, or `None` while it is going or when there
+    /// is no such run.
+    pub fn exited(&mut self, run: &str) -> Option<std::process::ExitStatus> {
+        self.runs.get_mut(run)?.child.try_wait().ok().flatten()
     }
 
     /// Where a run keeps its desk, if this server started it.
