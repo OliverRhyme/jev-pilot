@@ -402,6 +402,9 @@ wired up yet.
 Every tool runs the `jev-pilot` binary rather than driving the loop in-process,
 so the server cannot drift from the command line it is a face for, and an
 answer written over MCP lands in the same desk a person at a terminal writes to.
+A call becomes the same request the command line is read into, and is checked by
+reading the command line it writes back, so a run the command line would refuse
+is refused before any process starts, in the command line's own words.
 
 The desk is a folder, and its files are the whole of what passes between a run
 and whatever answers it from outside, so any program can do what the server

@@ -1,11 +1,17 @@
 //! Reading the command line of the `jev-pilot` tool.
 //!
-//! Hand-rolled rather than delegated to an argument-parsing crate: the whole
-//! surface is four subcommands and five flags, and a screen reader that can
-//! drive someone's phone is a thing to keep the dependency list of short.
+//! Hand-rolled rather than delegated to an argument-parsing crate: a screen
+//! reader that can drive someone's phone is a thing to keep the dependency
+//! list of short, and what a crate would save here is small next to what it
+//! would bring with it.
 //!
 //! Parsing is separated from doing so that what a command line means can be
 //! tested without a device attached.
+//!
+//! The command line is also how another program, the MCP server, starts a
+//! run, so it is written here as well as read: [`RunRequest::to_args`] and
+//! [`Invocation::to_args`] write the line [`parse`] reads back as the same
+//! value, and `checked` holds a value built elsewhere to that.
 
 use crate::judgment::Confidence;
 
