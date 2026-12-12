@@ -3,7 +3,7 @@
 //! These need no device, judge or screen: a place is the number a screen's
 //! `place()` would be, and an act is the account the run gives of it.
 
-use jev_pilot::pilot::memory::{Arrival, Memory};
+use jev_pilot::pilot::memory::{Arrival, Ended, Memory};
 
 /// Arrive at each place in turn, and say what the last arrival was.
 fn arrive_at(memory: &mut Memory, places: impl IntoIterator<Item = u64>) -> Arrival {
@@ -49,4 +49,217 @@ fn a_place_last_seen_more_than_thirty_two_screens_ago_is_not_remembered() {
     let mut memory = Memory::new();
     let too_long_ago = arrive_at(&mut memory, core::iter::once(7).chain(100..132).chain([7]));
     assert_eq!(too_long_ago.seen_before, None);
+}
+
+/// The account of an act that moved the screen and said nothing.
+fn moved(did: &str) -> Ended<'_> {
+    Ended::Acted {
+        did,
+        refused: false,
+        moved: true,
+        said: None,
+    }
+}
+
+/// The account of an act after which the screen stayed as it was.
+fn unmoved(did: &str) -> Ended<'_> {
+    Ended::Acted {
+        did,
+        refused: false,
+        moved: false,
+        said: None,
+    }
+}
+
+#[test]
+fn what_a_step_did_is_what_the_next_step_is_told() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(moved("Tapped Continue"));
+    assert_eq!(memory.previous(), Some("Tapped Continue"));
+    assert_eq!(memory.lately(), ["Tapped Continue"]);
+}
+
+#[test]
+fn an_act_that_changed_nothing_is_told_as_such() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Continue"));
+    let previous = memory.previous().unwrap();
+    assert!(previous.starts_with("Tapped Continue"), "{previous}");
+    assert!(previous.contains("the screen did not change"), "{previous}");
+    assert_eq!(
+        memory.lately(),
+        ["Tapped Continue"],
+        "the history keeps no notes"
+    );
+}
+
+#[test]
+fn what_the_device_said_of_an_act_joins_its_account() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::Acted {
+        did: "Tapped Star",
+        refused: false,
+        moved: true,
+        said: Some("a banner covered it"),
+    });
+    assert!(memory.previous().unwrap().contains("a banner covered it"));
+}
+
+#[test]
+fn three_acts_that_moved_nothing_stall_the_run_and_a_wait_between_them_does_not_count() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Continue"));
+    memory.arrive(2);
+    memory.end(unmoved("Tapped Pay"));
+    assert_eq!(memory.arrive(3).stuck, None, "two are not yet a stall");
+    memory.end(Ended::WaitedInstead { did: "Tapped Pay" });
+    assert_eq!(
+        memory.arrive(4).stuck,
+        None,
+        "a wait is not an act that failed"
+    );
+    memory.end(unmoved("Tapped Next"));
+    assert_eq!(memory.arrive(5).stuck, Some(Memory::INEFFECTIVE_LIMIT));
+    memory.end(unmoved("Tapped Next"));
+    assert_eq!(
+        memory.arrive(6).stuck,
+        Some(4),
+        "said again after each further one"
+    );
+    memory.end(moved("Tapped Back"));
+    assert_eq!(
+        memory.arrive(7).stuck,
+        None,
+        "an act that moved the screen starts afresh"
+    );
+}
+
+#[test]
+fn the_same_act_is_repeating_from_the_second_time_whether_or_not_the_screen_moved() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(moved("Tapped Continue"));
+    assert_eq!(
+        memory.arrive(2).repeating,
+        None,
+        "once is not repeating oneself"
+    );
+    memory.end(moved("Tapped Continue"));
+    assert_eq!(memory.arrive(3).repeating, Some(2));
+    memory.end(moved("Tapped Back"));
+    assert_eq!(memory.arrive(4).repeating, None);
+}
+
+#[test]
+fn a_note_about_the_screen_not_changing_does_not_make_the_act_look_new() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Pay"));
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Pay"));
+    assert_eq!(memory.arrive(1).repeating, Some(2));
+}
+
+#[test]
+fn waiting_instead_of_repeating_still_counts_as_doing_it_again() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Pay"));
+    memory.arrive(1);
+    memory.end(Ended::WaitedInstead { did: "Tapped Pay" });
+    assert_eq!(memory.arrive(1).repeating, Some(2));
+    let previous = memory.previous().unwrap();
+    assert!(previous.starts_with("Tapped Pay"), "{previous}");
+    assert!(previous.contains("waited instead"), "{previous}");
+}
+
+#[test]
+fn a_rejected_goal_is_told_with_the_claim_that_failed() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::Unmet("a receipt is on screen"));
+    let previous = memory.previous().unwrap();
+    assert!(previous.contains("rejected"), "{previous}");
+    assert!(previous.contains("a receipt is on screen"), "{previous}");
+    assert!(memory.lately().is_empty(), "nothing was done");
+}
+
+#[test]
+fn a_refused_verdict_is_told_in_the_words_it_was_refused_with() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::VerdictRefused("The screen was empty"));
+    assert_eq!(memory.previous(), Some("The screen was empty"));
+}
+
+#[test]
+fn a_moved_screen_is_remembered_until_a_step_does_something_about_it() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(moved("Tapped Continue"));
+    assert!(memory.arrive(2).had_just_moved);
+    // A goal judged met and rejected decided nothing, so the screen is
+    // still the one that had just moved.
+    memory.end(Ended::Unmet("a receipt is on screen"));
+    assert!(memory.arrive(2).had_just_moved);
+    memory.end(Ended::LookedAgain);
+    assert!(!memory.arrive(2).had_just_moved);
+    assert!(memory.previous().unwrap().starts_with("Waited"));
+}
+
+#[test]
+fn a_screen_that_arrived_late_clears_the_acts_that_seemed_to_do_nothing() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Issues"));
+    memory.arrive(1);
+    memory.end(unmoved("Tapped Issues"));
+    memory.arrive(1);
+    memory.end(Ended::ArrivedLate);
+    let arrival = memory.arrive(2);
+    assert!(arrival.had_just_moved);
+    assert_eq!(
+        memory.previous(),
+        Some("Tapped Issues — the screen changed after a wait")
+    );
+    memory.end(unmoved("Tapped Open"));
+    assert_eq!(memory.arrive(2).stuck, None, "the count began again");
+}
+
+#[test]
+fn the_keyboard_already_away_is_told_and_counts_as_sent() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::KeyboardAway {
+        did: "Put the keyboard away",
+    });
+    assert_eq!(memory.previous(), Some("The keyboard was already away"));
+    assert_eq!(memory.lately(), ["Put the keyboard away"]);
+}
+
+#[test]
+fn an_act_with_no_command_is_remembered_as_done() {
+    let mut memory = Memory::new();
+    memory.arrive(1);
+    memory.end(Ended::NoCommand {
+        did: "Waited for the screen to settle",
+    });
+    assert_eq!(memory.previous(), Some("Waited for the screen to settle"));
+}
+
+#[test]
+fn the_history_keeps_the_last_thirty_two_acts() {
+    let mut memory = Memory::new();
+    for step in 0..40 {
+        memory.arrive(step);
+        memory.end(moved(&format!("Act {step}")));
+    }
+    let lately = memory.lately();
+    assert_eq!(lately.len(), Memory::MEMORY);
+    assert_eq!(lately[0], "Act 8");
+    assert_eq!(lately[31], "Act 39");
 }

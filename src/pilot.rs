@@ -15,7 +15,7 @@ use crate::secret::{Name, NameError, Resolve, SecretValue, Typed, TypingError};
 use crate::snapshot::{Bounds, Dialog, Element, ElementRef, Snapshot, TapError};
 use crate::step::{StepAnswers, StepQuestions};
 use core::fmt;
-use memory::Memory;
+use memory::{Ended, Memory};
 use zeroize::{Zeroize as _, Zeroizing};
 
 pub mod memory;
@@ -910,8 +910,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     pub const CHANGE_POLL_MS: u64 = 80;
 
     /// How many actions in a row may leave the screen untouched before a run
-    /// stops repeating itself and asks.
-    pub const INEFFECTIVE_LIMIT: u32 = 3;
+    /// stops repeating itself and asks: [`Memory::INEFFECTIVE_LIMIT`].
+    pub const INEFFECTIVE_LIMIT: u32 = Memory::INEFFECTIVE_LIMIT;
 
     /// Above this, a screen is taken to commit, or to warn.
     ///
@@ -1419,9 +1419,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         for index in 1..=self.limit.saturating_add(1) {
             let last_look = index > self.limit;
             let mut timing = Timing::starting();
-            // Whether the device refused this step's command, so it was never
-            // made and the step is recorded as not having acted.
-            let mut refused = false;
             self.outcome = None;
             self.secret_shown = None;
             let mut snapshot = self.device.observe().map_err(RunError::Device)?;
@@ -1459,7 +1456,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // Copied rather than borrowed: this step's own action joins the
             // history below, and what was shown to the judge is what the
             // escalation and the report must show too.
-            let so_far = memory.lately.clone();
+            let so_far = memory.lately().to_vec();
+            let previous = memory.previous().map(ToOwned::to_owned);
             let recent: Vec<&str> = so_far.iter().map(String::as_str).collect();
             // A pad that has left the screen has been submitted, or cleared by
             // whatever replaced it; the next one starts from nothing.
@@ -1540,7 +1538,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         &catalog,
                         self.platform,
                         &Standing {
-                            previous: memory.previous.as_deref(),
+                            previous: previous.as_deref(),
                             app: snapshot.app(),
                             origin: origin.as_deref(),
                             keyboard_open: snapshot.keyboard_open(),
@@ -1614,11 +1612,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 && let Some(unmet) = answers.unmet(&self.criteria, self.certainty)
             {
                 // Reached something that passes for the goal without being it.
-                // Saying so in the next state stops the same wrong thing being
-                // chosen again.
-                memory.previous = Some(format!(
-                    "Judged the goal met, but that was rejected: {unmet:?} was not true"
-                ));
+                memory.end(Ended::Unmet(&format!("{unmet:?}")));
                 // Reported like any other step, so the transcript has every
                 // step's number and shows why the run carried on.
                 self.report(&told, &timing, None, false);
@@ -1677,7 +1671,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 });
             }
 
-            let moved_before = core::mem::take(&mut memory.just_moved);
             // An action that seemed to change nothing may only be slow. A
             // link that starts a network call leaves the old page up, quiet
             // from just after the click, until the new one arrives, so the
@@ -1693,13 +1686,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 && !core::mem::replace(&mut memory.looked_again, true)
                 && self.settled_on_a_new_screen(snapshot.fingerprint(), memory.ineffective + 1)?;
             if arrived_late {
-                memory.ineffective = 0;
-                memory.looked_again = false;
-                memory.just_moved = true;
-                memory.previous = Some(format!(
-                    "{} — the screen changed after a wait",
-                    memory.last_did.as_deref().unwrap_or("Acted")
-                ));
+                memory.end(Ended::ArrivedLate);
                 self.report(&told, &timing, Some(&Act::Wait), false);
                 continue;
             }
@@ -1709,14 +1696,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 // passes — Confirm Transfer gone from the summary and the PIN
                 // pad not yet drawn — and nothing about it can be judged. Having
                 // just seen the screen move, look again once before asking.
-                Err(Indecision::TooUncertain { .. }) if moved_before => {
+                Err(Indecision::TooUncertain { .. }) if arrival.had_just_moved => {
                     self.device
                         .perform(&Command::Settle)
                         .map_err(RunError::Device)?;
-                    memory.previous = Some(
-                        "Waited: the screen had only just changed, and was looked at again"
-                            .to_owned(),
-                    );
+                    memory.end(Ended::LookedAgain);
                     self.report(&told, &timing, Some(&Act::Wait), false);
                     continue;
                 }
@@ -1733,7 +1717,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         snapshot: &snapshot,
                         catalog: &catalog,
                         answers: &answers,
-                        previous: memory.previous.as_deref(),
+                        previous: previous.as_deref(),
                         lately: &recent,
                     };
                     let asking = std::time::Instant::now();
@@ -1768,7 +1752,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             step: index,
                             field,
                             rows: &rows,
-                            previous: memory.previous.as_deref(),
+                            previous: previous.as_deref(),
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1790,7 +1774,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                                 snapshot: &snapshot,
                                 catalog: &catalog,
                                 answers: &answers,
-                                previous: memory.previous.as_deref(),
+                                previous: previous.as_deref(),
                                 lately: &recent,
                             };
                             let asking = std::time::Instant::now();
@@ -1829,7 +1813,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             step: index,
                             field: &asked,
                             rows: &rows,
-                            previous: memory.previous.as_deref(),
+                            previous: previous.as_deref(),
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1859,7 +1843,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 self.report(&told, &timing, Some(&act), true);
                 match self.refuse_verdict(outcome, blind, &answers) {
                     Some(reason) => {
-                        memory.previous = Some(reason);
+                        memory.end(Ended::VerdictRefused(&reason));
                         continue;
                     }
                     None => return Ok(Ending::Finished(outcome)),
@@ -1915,7 +1899,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     &snapshot,
                     &catalog,
                     &answers,
-                    memory.previous.as_deref(),
+                    previous.as_deref(),
                     &recent,
                 ),
                 memory.ineffective == 0,
@@ -1928,19 +1912,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 self.secret_shown = Some(did.clone());
             }
-            memory.repeating = if memory.last_did.as_deref() == Some(did.as_str()) {
-                memory.repeating.saturating_add(1)
-            } else {
-                1
-            };
-            memory.last_did = Some(did.clone());
-            memory.lately.push(did.clone());
-            if memory.lately.len() > Self::MEMORY {
-                memory.lately.remove(0);
-            }
-            let doing = did.clone();
-            memory.previous = Some(did);
-            match resolved {
+            let refused = match resolved {
                 Reached::Command(command) => {
                     let acting = std::time::Instant::now();
                     // The same action from the same screen, chosen again, is
@@ -1955,27 +1927,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // times while the app validated, the run stopped for
                     // want of progress, and the summary arrived moments
                     // later.
-                    if memory.last_sent.as_ref() == Some(&(here, doing.clone())) {
+                    if memory.last_sent.as_ref() == Some(&(here, did.clone())) {
                         self.device
                             .perform(&Command::Settle)
                             .map_err(RunError::Device)?;
                         timing.settled_ms = elapsed_ms(acting);
-                        // Waiting is not an action that achieved nothing, so
-                        // it does not count towards getting nowhere. A keypad
-                        // whose counter lags a tap looks unchanged for a
-                        // reading or two, and counting each wait would end a
-                        // run that is getting somewhere slowly — measured
-                        // entering a PIN, where tap, wait, tap ended the run
-                        // while the digits were going in.
-                        //
-                        // What bounds the waiting is arriving back at the
-                        // same screen too many times, which is the honest
-                        // description of a screen that never moves.
-                        memory.previous = Some(format!(
-                            "{} — still nothing, so this step waited instead of \
-                             doing it again",
-                            memory.previous.as_deref().unwrap_or("Acted")
-                        ));
+                        memory.end(Ended::WaitedInstead { did: &did });
                         self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
@@ -1986,7 +1943,6 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // land as navigation and take the run off the form it is
                     // filling. Measured: two such steps in a row returned a
                     // transfer to the dashboard.
-                    memory.last_sent = Some((here, doing.clone()));
                     if matches!(act, Act::CloseKeyboard)
                         && !self
                             .device
@@ -1994,20 +1950,15 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             .map_err(RunError::Device)?
                             .keyboard_open()
                     {
-                        memory.previous = Some("The keyboard was already away".to_owned());
+                        memory.end(Ended::KeyboardAway { did: &did });
                         self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
                     let typed = self.perform_typing(&command)?;
-                    // A command the device refused was never made: choosing
-                    // it again is not a repeat, and it is not an action taken.
-                    // Measured on GitHub: Unstar was refused once, and the
-                    // guard against repeating turned the next two tries into
-                    // waits, so it was never pressed.
-                    refused = self.device.refused();
-                    if refused {
-                        memory.last_sent = None;
-                    } else {
+                    // A command the device refused was never made, so it is
+                    // not an action taken.
+                    let refused = self.device.refused();
+                    if !refused {
                         self.acted = self.acted.saturating_add(1);
                     }
                     if let Act::Tap(row) = &act
@@ -2060,38 +2011,25 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         self.verify_typed(&snapshot, &act, name, value)?;
                     }
                     drop(typed);
-                    if let Some(outcome) = &self.outcome {
-                        memory.previous = Some(format!(
-                            "{} — {outcome}",
-                            memory.previous.as_deref().unwrap_or("Acted")
-                        ));
-                    }
-                    if moved {
-                        memory.ineffective = 0;
-                        memory.looked_again = false;
-                        memory.just_moved = true;
-                    } else {
-                        // It never moved. That is worth saying: a run that
-                        // does not know its action achieved nothing will
-                        // cheerfully do it again.
-                        memory.ineffective += 1;
-                        memory.previous = Some(format!(
-                            "{} — the screen did not change",
-                            memory.previous.as_deref().unwrap_or("Acted")
-                        ));
-                        if memory.ineffective >= Self::INEFFECTIVE_LIMIT {
-                            memory.stalled = Some(memory.ineffective);
-                        }
-                    }
+                    memory.end(Ended::Acted {
+                        did: &did,
+                        refused,
+                        moved,
+                        said: self.outcome.as_deref(),
+                    });
+                    refused
                 }
-                Reached::Nothing => {}
+                Reached::Nothing => {
+                    memory.end(Ended::NoCommand { did: &did });
+                    false
+                }
                 Reached::Unreachable => {
                     self.report(&told, &timing, None, false);
                     return Ok(Ending::Uncertain {
                         because: Indecision::Covered,
                     });
                 }
-            }
+            };
 
             // Reported once the act has been carried out and the screen has
             // settled, so the step's own cost includes both. A step resolved

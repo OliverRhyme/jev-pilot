@@ -82,6 +82,60 @@ pub struct Arrival {
     /// or it keeps arriving back here — so this step is an impasse. The
     /// number is how many times it happened.
     pub stuck: Option<u32>,
+    /// Whether the last act was seen to move the screen, so this one may be
+    /// read on its way somewhere.
+    pub had_just_moved: bool,
+}
+
+/// How a step ended, as far as the run's memory goes.
+///
+/// One per step that carries on; a step that ends the run needs no memory.
+/// `did` is the account the run gives of what it did, which the next step is
+/// told and the history keeps.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum Ended<'a> {
+    /// The goal was judged met, but the acceptance criterion given here did
+    /// not hold. Nothing was decided, so a screen that had just moved still
+    /// had.
+    Unmet(&'a str),
+    /// A verdict was refused, for the reason given, which is what the next
+    /// step is told.
+    VerdictRefused(&'a str),
+    /// The screen had only just moved and nothing about it could be judged,
+    /// so the step waited and looked again rather than asking.
+    LookedAgain,
+    /// Looking again at a screen an act seemed to leave untouched found it had
+    /// moved after all: the act was slow, not dead.
+    ArrivedLate,
+    /// The same act from the same place was chosen again, and the step waited
+    /// instead of doing it.
+    WaitedInstead {
+        /// The act that was not repeated.
+        did: &'a str,
+    },
+    /// Putting the keyboard away was chosen, and it was already away.
+    KeyboardAway {
+        /// The act that was not needed.
+        did: &'a str,
+    },
+    /// The act needed no command on the device.
+    NoCommand {
+        /// The act.
+        did: &'a str,
+    },
+    /// The act was sent to the device.
+    Acted {
+        /// The act.
+        did: &'a str,
+        /// The device refused the command at the moment it was made, so it
+        /// was never made: choosing it again is not a repeat.
+        refused: bool,
+        /// The screen settled somewhere other than where it started.
+        moved: bool,
+        /// What the device saw the command do, when it can say.
+        said: Option<&'a str>,
+    },
 }
 
 impl Memory {
@@ -91,6 +145,10 @@ impl Memory {
     /// Four rather than three: a menu returned to twice on the way through a
     /// flow is ordinary, and a loop shows itself quickly enough at four.
     pub const VISITS_ALLOWED: u32 = 4;
+
+    /// How many actions in a row may leave the screen untouched before a run
+    /// stops repeating itself and asks.
+    pub const INEFFECTIVE_LIMIT: u32 = 3;
 
     /// How many screens back a run remembers having been on.
     ///
@@ -133,6 +191,7 @@ impl Memory {
             // Said once it has actually happened twice: doing a thing once is
             // not repeating oneself, and a warning on every step is noise.
             repeating: (self.repeating >= 2).then_some(self.repeating),
+            had_just_moved: self.just_moved,
             stuck: self
                 .stalled
                 .take()
@@ -144,5 +203,127 @@ impl Memory {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Remember how this step ended. Once per step, after [`Self::arrive`].
+    pub fn end(&mut self, step: Ended<'_>) {
+        // Only a step that decided nothing leaves a moved screen as it was.
+        if !matches!(step, Ended::Unmet(_)) {
+            self.just_moved = false;
+        }
+        match step {
+            Ended::Unmet(claim) => {
+                // Reached something that passes for the goal without being
+                // it. Saying so in the next state stops the same wrong thing
+                // being chosen again.
+                self.previous = Some(format!(
+                    "Judged the goal met, but that was rejected: {claim} was not true"
+                ));
+            }
+            Ended::VerdictRefused(why) => self.previous = Some(why.to_owned()),
+            Ended::LookedAgain => {
+                self.previous = Some(
+                    "Waited: the screen had only just changed, and was looked at again".to_owned(),
+                );
+            }
+            Ended::ArrivedLate => {
+                self.moved();
+                self.previous = Some(format!(
+                    "{} — the screen changed after a wait",
+                    self.last_did.as_deref().unwrap_or("Acted")
+                ));
+            }
+            Ended::WaitedInstead { did } => {
+                // Waiting is not an action that achieved nothing, so it does
+                // not count towards getting nowhere. A keypad whose counter
+                // lags a tap looks unchanged for a reading or two, and
+                // counting each wait would end a run that is getting
+                // somewhere slowly — measured entering a PIN, where tap,
+                // wait, tap ended the run while the digits were going in.
+                //
+                // What bounds the waiting is arriving back at the same screen
+                // too many times, which is the honest description of a screen
+                // that never moves.
+                self.did(did);
+                self.note("still nothing, so this step waited instead of doing it again");
+            }
+            Ended::KeyboardAway { did } => {
+                self.did(did);
+                self.last_sent = Some((self.here, did.to_owned()));
+                self.previous = Some("The keyboard was already away".to_owned());
+            }
+            Ended::NoCommand { did } => self.did(did),
+            Ended::Acted {
+                did,
+                refused,
+                moved,
+                said,
+            } => {
+                self.did(did);
+                // A command the device refused was never made: choosing it
+                // again is not a repeat. Measured on GitHub: Unstar was
+                // refused once, and the guard against repeating turned the
+                // next two tries into waits, so it was never pressed.
+                self.last_sent = (!refused).then(|| (self.here, did.to_owned()));
+                if let Some(said) = said {
+                    self.note(said);
+                }
+                if moved {
+                    self.moved();
+                } else {
+                    // It never moved. That is worth saying: a run that does
+                    // not know its action achieved nothing will cheerfully do
+                    // it again.
+                    self.ineffective += 1;
+                    self.note("the screen did not change");
+                    if self.ineffective >= Self::INEFFECTIVE_LIMIT {
+                        self.stalled = Some(self.ineffective);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the judge is told the last step did, with any notes on how it
+    /// went.
+    #[must_use]
+    pub fn previous(&self) -> Option<&str> {
+        self.previous.as_deref()
+    }
+
+    /// What the run has done lately, oldest first, without notes.
+    #[must_use]
+    pub fn lately(&self) -> &[String] {
+        &self.lately
+    }
+
+    /// Remember an act as done, whatever came of it.
+    fn did(&mut self, did: &str) {
+        self.repeating = if self.last_did.as_deref() == Some(did) {
+            self.repeating.saturating_add(1)
+        } else {
+            1
+        };
+        self.last_did = Some(did.to_owned());
+        self.lately.push(did.to_owned());
+        if self.lately.len() > Self::MEMORY {
+            self.lately.remove(0);
+        }
+        self.previous = Some(did.to_owned());
+    }
+
+    /// Add a note to what the next step is told about this one.
+    fn note(&mut self, note: &str) {
+        self.previous = Some(format!(
+            "{} — {note}",
+            self.previous.as_deref().unwrap_or("Acted")
+        ));
+    }
+
+    /// The screen moved, so whatever seemed to be doing nothing was not.
+    fn moved(&mut self) {
+        self.ineffective = 0;
+        self.looked_again = false;
+        self.just_moved = true;
     }
 }
