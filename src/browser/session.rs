@@ -218,14 +218,6 @@ impl<W: Wire, S> Device for Session<W, S> {
     fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
         self.device.perform(command)
     }
-
-    fn outcome(&mut self) -> Option<Box<str>> {
-        self.device.outcome()
-    }
-
-    fn refused(&mut self) -> bool {
-        self.device.refused()
-    }
 }
 
 /// Why a browser session could not be opened.

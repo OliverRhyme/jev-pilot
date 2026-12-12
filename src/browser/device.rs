@@ -2,8 +2,7 @@
 //!
 //! [`BrowserDevice`] implements [`Device`] over any [`BrowserEngine`], so the
 //! pilot drives a browser exactly as it drives a phone: observe returns a
-//! snapshot, perform carries out a command, and outcome says what the last one
-//! did. The engine reads the page; the Browser platform decides what of it is
+//! snapshot, and perform carries out a command and says what came of it. The engine reads the page; the Browser platform decides what of it is
 //! offered.
 
 use crate::act::{DialogReply, SystemAct};
@@ -146,13 +145,5 @@ where
         } else {
             said.map_or(Performed::Done, Performed::Said)
         })
-    }
-
-    fn outcome(&mut self) -> Option<Box<str>> {
-        self.engine.outcome().map(Into::into)
-    }
-
-    fn refused(&mut self) -> bool {
-        self.engine.refused()
     }
 }

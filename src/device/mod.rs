@@ -248,29 +248,4 @@ pub trait Device {
     fn home_screen_app(&mut self) -> Option<Box<str>> {
         None
     }
-
-    /// What the last command did, as the device saw it.
-    ///
-    /// A tap that was refused, a link that opened a new tab and a click that
-    /// changed nothing look alike from the screen alone, and a run that cannot
-    /// tell them apart repeats what did not work. The pilot tells the judge, and
-    /// records it in the transcript.
-    ///
-    /// Defaulted to `None`: a phone has nothing to add to what its next
-    /// reading shows.
-    fn outcome(&mut self) -> Option<Box<str>> {
-        None
-    }
-
-    /// Whether the last command was refused rather than carried out, as a
-    /// browser refuses a tap on a row it finds covered or replaced at click
-    /// time.
-    ///
-    /// A refused command was never made, so choosing it again is not a
-    /// repeat, and it is not an action the run has taken.
-    ///
-    /// Defaulted to `false`: a phone carries out every command it accepts.
-    fn refused(&mut self) -> bool {
-        false
-    }
 }

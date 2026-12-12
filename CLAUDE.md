@@ -102,10 +102,12 @@ screen, and the loop does not know which it is driving.
   deliberately *not* `#[non_exhaustive]`, so a new gesture must be handled by every adapter. The
   browser-only commands `Press`/`Fill` (a point plus the engine's opaque node key), `Navigate`,
   `SwitchTab` and `Dialog` are answered with an `Unsupported` error by the phone adapters.
-  `Device::outcome()` (defaulted to `None`) says what the last command did; the pilot puts it in
-  the next step's previous action and in the transcript. `Device::refused()` (defaulted to `false`)
-  says a browser refused the command at click time: it was never made, so it is neither a repeat
-  nor an action taken.
+  `Device::perform` returns a `Performed`: `Done`, `Said(words)` (what the device saw the
+  command do; the pilot puts it in the next step's previous action and in the transcript) or
+  `Refused(reason)` (a browser refused it at click time: it was never made, so it is neither a
+  repeat nor an action taken). A refusal is an outcome and the run goes on; an error ends it.
+  Phones always answer `Done`. `BrowserDevice` builds the value from the engine's own
+  `outcome()`/`refused()` straight after the command, and a refusal wins over a navigation.
   `adb.rs` builds `adb` invocations as pure argument vectors (remote shell quoting, the ASCII
   limit of `input text`), and `AdbDevice<H: Host = Machine>` runs them through `host::Host`: run
   adb, hold and release a long-running adb, make one loopback request (a status is an answer, so a
