@@ -492,3 +492,55 @@ fn text_the_app_refuses_from_the_helper_is_typed_through_the_shell() {
     drop(phone);
     conversation.finished();
 }
+
+/// A helper the device reports as ready that does not answer has been left
+/// unbound by a killed process, and Android does not bind it again on its
+/// own. Rebinding it once is cheaper than a whole run at 2.5s a screen; a
+/// helper that still does not answer costs that one revival, and the run
+/// reads through the CLI.
+#[test]
+fn a_helper_that_never_answers_costs_one_revival_and_then_reads_through_the_cli() {
+    let conversation = Conversation::load("never-answers");
+    let mut phone = attached(&conversation);
+
+    assert!(!phone.reader().uses_helper());
+    assert!(
+        phone
+            .reader()
+            .why()
+            .is_some_and(|why| why.starts_with("helper did not answer")),
+        "{:?}",
+        phone.reader().why()
+    );
+    phone.observe().expect("the CLI reads it");
+    drop(phone);
+    conversation.finished();
+}
+
+/// Installing the helper puts a service that can read every screen onto
+/// someone's phone, so it never happens as a side effect of opening the link:
+/// whatever the device lacks, the run says so and reads through the CLI. Each
+/// conversation would fail on an `adb install` it does not have.
+#[test]
+fn opening_the_link_never_installs_anything() {
+    for (name, advice) in [
+        ("not-installed", "no helper"),
+        ("outdated", "older helper"),
+        ("not-enabled", "switched off"),
+    ] {
+        let conversation = Conversation::load(name);
+        let mut phone = attached(&conversation);
+
+        assert!(!phone.reader().uses_helper(), "{name}");
+        assert!(
+            phone.reader().why().is_some_and(|why| why.contains(advice)),
+            "{name}: {:?}",
+            phone.reader().why()
+        );
+        if name == "not-installed" {
+            phone.observe().expect("the CLI reads it");
+        }
+        drop(phone);
+        conversation.finished();
+    }
+}

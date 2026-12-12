@@ -29,7 +29,8 @@
 use crate::device::Command;
 use crate::device::adb::{Adb, AdbError};
 use crate::device::helper::{
-    ACTION_PATH, Action, DEEP_PORT, DUMP_PATH, HelperInfo, READER_PACKAGE, Token,
+    ACTION_PATH, Action, BUNDLED, DEEP_PORT, DEVICE_PORT, DUMP_PATH, HelperInfo, PROTOCOL_VERSION,
+    Provision, READER_PACKAGE, Token,
 };
 use crate::device::host::{Host, Method, Request};
 use crate::snapshot::Snapshot;
@@ -83,7 +84,6 @@ pub struct Reader {
 
 impl Reader {
     /// Reading through the helper.
-    #[cfg(feature = "http")]
     const fn helper() -> Self {
         Self {
             uses_helper: true,
@@ -267,16 +267,82 @@ impl<H: Host> HelperLink<H> {
         }
     }
 
-    /// Read through a helper that has answered its ping and been given this
-    /// run's token.
-    #[cfg(feature = "http")]
-    pub(crate) fn through(base: Box<str>, session: Token) -> Self {
-        Self {
+    /// Open the link: read through the helper when this device has a usable
+    /// one, and through the CLI when it does not.
+    ///
+    /// Opens the tunnel, checks that what answers is our own helper speaking a
+    /// protocol this crate understands, gives it a fresh session token, and
+    /// confirms the token took. The reader is chosen here and held: falling
+    /// back to the CLI for a single observation would unbind the helper —
+    /// Android suppresses every accessibility service while a `UiAutomation`
+    /// connection is alive — and the next observation would fall back too,
+    /// paying both costs for the rest of the run.
+    ///
+    /// Never fails for the helper's absence: the helper is an optimisation,
+    /// and a run without one is slower rather than broken. [`Self::standing`]
+    /// afterwards says which reader was chosen, and why. Never installs
+    /// anything either: a device that lacks the helper is told so, and
+    /// installing it is a separate step a person asks for.
+    ///
+    /// # Errors
+    /// Returns [`AdbError`] only when the device itself cannot be questioned.
+    pub fn open(host: &H, adb: &Adb) -> Result<Self, AdbError> {
+        let provision = provision(host, adb)?;
+        if !provision.is_ready() {
+            return Ok(Self::cli_only(provision.advice()));
+        }
+        // A helper the device reports as ready and which does not answer has
+        // been left unbound by a killed process. Rebinding it is cheaper than
+        // a whole run at 2.5s a screen.
+        if let Ok(link) = Self::attach(host, adb) {
+            return Ok(link);
+        }
+        match revive(host, adb).and_then(|()| Self::attach(host, adb)) {
+            Ok(link) => Ok(link),
+            Err(error) => Ok(Self::cli_only(format!("helper did not answer: {error}"))),
+        }
+    }
+
+    /// Reach the helper, check it, and give it this run's token.
+    fn attach(host: &H, adb: &Adb) -> Result<Self, AdbError> {
+        let base = tunnel_to(host, adb, DEVICE_PORT)?;
+        let ping = answered(
+            host,
+            &Request {
+                method: Method::Get,
+                url: &format!("{base}/ping"),
+                token: None,
+                body: None,
+            },
+        )
+        .map_err(|failure| AdbError::Failed {
+            args: "helper".into(),
+            stderr: failure.to_string().into_boxed_str(),
+        })?;
+        let info = HelperInfo::parse(&ping).ok_or_else(|| AdbError::Failed {
+            args: "helper ping".into(),
+            stderr: "the loopback port answered with something that is not a helper ping".into(),
+        })?;
+        if !info.usable() {
+            return Err(AdbError::Failed {
+                args: "helper ping".into(),
+                stderr: format!(
+                    "refusing to read screens from what answered on port {DEVICE_PORT}: \
+                     it reports protocol {} where this crate speaks {PROTOCOL_VERSION}",
+                    info.protocol_version(),
+                )
+                .into_boxed_str(),
+            });
+        }
+
+        let session = Token::random().map_err(AdbError::Spawn)?;
+        host.adb(&adb.push_token_args(&session))?;
+        Ok(Self {
             tunnel: Some(Tunnel { base, session }),
             reader: Reader::helper(),
             saw_an_application: true,
             deep: None,
-        }
+        })
     }
 
     /// Where this run is reading screens from, and why.
@@ -506,7 +572,7 @@ impl<H: Host> HelperLink<H> {
 /// refused token is a 401, and a failure whose prose happens to contain the
 /// number (a port, say) is not one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HelperFailure {
+enum HelperFailure {
     /// The helper answered 401: it holds another driver's token, or none.
     ///
     /// The helper keeps one token and the last push wins, so a second tool
@@ -600,7 +666,7 @@ fn read_helper<H: Host>(host: &H, adb: &Adb, tunnel: &Tunnel) -> Result<String, 
 /// A 401 is read from the status, so a refused token is told apart from a
 /// helper that is gone by what the helper said rather than by searching an
 /// error's words for the number.
-pub(crate) fn answered<H: Host>(host: &H, request: &Request<'_>) -> Result<String, HelperFailure> {
+fn answered<H: Host>(host: &H, request: &Request<'_>) -> Result<String, HelperFailure> {
     let reply = host
         .ask(request)
         .map_err(|unreachable| HelperFailure::Lost(unreachable.0))?;
@@ -618,11 +684,7 @@ pub(crate) fn answered<H: Host>(host: &H, request: &Request<'_>) -> Result<Strin
 /// A tunnel already reaching `device_port` on this device is reused. adb
 /// allocates a fresh host port for every `tcp:0` and reclaims none, so
 /// opening one per run leaks a port per run; reusing caps it at one.
-pub(crate) fn tunnel_to<H: Host>(
-    host: &H,
-    adb: &Adb,
-    device_port: u16,
-) -> Result<Box<str>, AdbError> {
+fn tunnel_to<H: Host>(host: &H, adb: &Adb, device_port: u16) -> Result<Box<str>, AdbError> {
     let existing = host
         .adb(&adb.forward_list_args())
         .ok()
@@ -637,6 +699,30 @@ pub(crate) fn tunnel_to<H: Host>(
         })?
     };
     Ok(format!("http://127.0.0.1:{local}").into_boxed_str())
+}
+
+/// What this device needs before the helper can serve it.
+pub(crate) fn provision<H: Host>(host: &H, adb: &Adb) -> Result<Provision, AdbError> {
+    let installed = Adb::parse_version_code(&host.adb(&adb.package_info_args(BUNDLED.package))?);
+    let enabled = host.adb(&adb.enabled_services_args())?;
+    Ok(Provision::assess(installed, &enabled))
+}
+
+/// Make the system bind a service that is enabled but not answering.
+///
+/// A killed process leaves the service listed as enabled and not bound,
+/// and Android does not bind it again on its own. Every other service is kept
+/// throughout, and the setting ends as it began.
+fn revive<H: Host>(host: &H, adb: &Adb) -> Result<(), AdbError> {
+    let settle = Duration::from_millis(crate::device::adb::AdbDevice::<H>::ENABLE_SETTLE_MS);
+    let current = host.adb(&adb.enabled_services_args())?;
+    let (without, with) = Provision::revival_of(&current);
+    host.adb(&adb.set_enabled_services_args(&without))?;
+    host.pause(settle);
+    host.adb(&adb.set_enabled_services_args(&with))?;
+    host.adb(&adb.enable_accessibility_args())?;
+    host.pause(settle);
+    Ok(())
 }
 
 /// Start the instrumentation and wait for it to answer.
