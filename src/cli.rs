@@ -1090,7 +1090,8 @@ OPTIONS
                           Lowering it applies to ordinary gestures only —
                           ending the run, and leaving the app, keep 0.6
       --desk <dir>        where questions are written, so another decider can
-                          answer them by writing <dir>/answer.json
+                          answer them by writing <dir>/answer.json; the run's
+                          steps and its ending are kept there too
   -h, --help              this text
 
 BROWSER (runs, observe and devices; needs a build with the `browser` feature)

@@ -1,5 +1,11 @@
 //! The desk: where a question goes, and where an answer may come from.
 //!
+//! A folder with two ends. [`Desk`] is the run's: it asks, records each step
+//! and writes down how the run ended. [`Attendant`] is the end of whatever
+//! answers from outside the run. The file names, and the order things happen
+//! in between them, are kept here and nowhere else, because the folder is read
+//! and written by two processes and every rule they share is a rule about it.
+//!
 //! One question, two channels, live at once. A person at the terminal types an
 //! answer; anything else — a reasoning model, another agent, an MCP server —
 //! writes `answer.json` beside it. Whichever answers first resolves the

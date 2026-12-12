@@ -102,6 +102,11 @@ screen, and the loop does not know which it is driving.
   `uiautomator dump` unbinds the helper's accessibility service.
 - **`desk`**: where an impasse question goes. The terminal (stdin) and `<desk>/answer.json` are
   both live, and whichever answers first wins. A blank stdin line means "check the desk now".
+  The folder has two ends: `Desk` is the run's (it asks, `record`s each step to `steps.jsonl`,
+  and `close`s with `ending.json`, an ending or a failure), and `Attendant` is the answering
+  end (`fresh`, `standing`, `answer` with its nudge, `withdraw`). Both start a desk empty. The
+  layout (`ask.json`, `answer.json`, `steps.jsonl`, `ending.json` and their JSON) is a public
+  contract: files may be added, never renamed, reshaped or removed.
 - **`platform::page`** (feature `browser`): the `PageRead`, the engine-neutral contract between a
   browser engine and the Browser platform. Nodes are in paint order, with boxes in viewport CSS
   pixels; a same-origin frame's nodes follow their iframe, and a dialog's follow the dialog. A
@@ -165,7 +170,9 @@ screen, and the loop does not know which it is driving.
   maps to `--browser extension --sites-only`. Stopping a run kills its process, so the
   server then removes the fresh profile and browser it left (`launch::reap_run`). `start_run` and
   `answer_run` block for up to about 45s and return the run's question, its ending, or "still
-  working". A run that exits without printing an ending is reported over, with the end of its log.
+  working". Each run's desk is an `Attendant`; a run is over when its `ending.json` says so, and
+  one that exits without writing one is reported over with the end of its `run.log` (the
+  child's output, which the server alone names).
   A finished run stays known to `run_status` until the next run on its target starts or it is
   stopped. `start_run` reads its command line with `cli::parse` first, so what the run would
   refuse is refused before anything starts. The server does not use sampling (see the README for why).
