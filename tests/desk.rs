@@ -573,3 +573,202 @@ fn a_run_that_starts_on_a_used_desk_finds_nothing_of_the_last_one() {
         assert!(!dir.join(name).exists(), "{name} from the last run");
     }
 }
+
+/// An impasse as a run on a phone would put it.
+fn an_impasse_and_choose(desk: &Desk) -> std::io::Result<jev_pilot::pilot::Resolution> {
+    use jev_pilot::act::{Indecision, Operation};
+    use jev_pilot::judgment::Confidence;
+    use jev_pilot::pilot::Impasse;
+
+    let rows = vec!["Settings".to_owned(), "Wi-Fi".to_owned()];
+    desk.choose(&Impasse {
+        goal: "Open Wi-Fi",
+        step: 2,
+        because: &Indecision::Covered,
+        leaning: Operation::Tap,
+        operation_confidence: Confidence::new(0.5).expect("valid"),
+        target_confidence: None,
+        alternatives: &[],
+        rows: &rows,
+        covered: &[],
+        keyboard_open: false,
+        unavailable: &[],
+        fields: &[],
+        tabs: &[],
+        destinations: &[],
+        says: &[],
+        operations: &[Operation::Tap, Operation::Back],
+        previous: None,
+        lately: &[],
+    })
+}
+
+/// Wait, briefly, for the attendant to see the run asking.
+fn asked(attendant: &jev_pilot::desk::Attendant) -> String {
+    use jev_pilot::desk::DeskState;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        if let DeskState::Asking(question) = attendant.standing() {
+            return question;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the run never asked");
+}
+
+/// Both ends of one desk: what the run asks is what the attendant sees, and
+/// what the attendant answers is what the run gets, with no file written by
+/// hand in between.
+#[test]
+fn a_question_asked_by_a_run_is_what_the_attendant_sees_and_its_answer_is_what_the_run_gets() {
+    use jev_pilot::act::Operation;
+    use jev_pilot::desk::Attendant;
+    use jev_pilot::pilot::Resolution;
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-both-ends");
+    let _ = std::fs::remove_dir_all(&dir);
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (sender, typed) = std::sync::mpsc::channel();
+    let run = std::thread::spawn(move || {
+        let desk = Desk::at(dir, typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+        an_impasse_and_choose(&desk)
+    });
+
+    let question = asked(&attendant);
+    let question: serde_json::Value = serde_json::from_str(&question).expect("JSON");
+    assert_eq!(question["kind"], "which_action");
+    assert_eq!(question["rows"], serde_json::json!(["Settings", "Wi-Fi"]));
+
+    attendant
+        .answer(&serde_json::json!({"operation": "back"}), || {
+            sender.send(String::new()).expect("nudged");
+        })
+        .expect("answered");
+
+    let resolution = run.join().expect("the run").expect("an answer");
+    assert_eq!(
+        resolution,
+        Resolution::Choose {
+            operation: Operation::Back,
+            target: None
+        }
+    );
+}
+
+/// Answering must not come straight back with the question just answered.
+/// The run takes the answer off its desk in its own time, so for a moment the
+/// old question is still lying there, and a caller told to answer it again
+/// would answer it for ever. The next question, though, is news.
+#[test]
+fn the_answered_question_is_not_handed_back_but_the_next_one_is() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-answered");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    // Written as the run writes it, which is the desk's documented format.
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action","step":3}"#).expect("asked");
+
+    let answered = attendant
+        .answer(&serde_json::json!({"operation": "tap", "target": 1}), || ())
+        .expect("answered");
+
+    assert_eq!(attendant.standing_after(&answered), DeskState::Working);
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action","step":4}"#).expect("asked");
+    let DeskState::Asking(question) = attendant.standing_after(&answered) else {
+        panic!("the next question should come back");
+    };
+    assert!(question.contains("\"step\":4"), "{question}");
+}
+
+/// A question still being written is not a question yet. The run writes it in
+/// place, and a look that lands before its words arrive must not hand back an
+/// empty one.
+#[test]
+fn a_question_half_written_is_not_handed_out() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-half-written");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    std::fs::write(dir.join("ask.json"), "").expect("begun");
+
+    assert_eq!(attendant.standing(), DeskState::Working);
+}
+
+/// A run that has ended is over as its desk shows it, with how it went, and
+/// its steps are still there to read.
+#[test]
+fn an_ended_run_is_over_with_its_ending_and_its_steps() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+    use jev_pilot::pilot::Ending;
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-over");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let desk = Desk::at(dir, typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+    assert_eq!(attendant.steps(), None, "no steps yet");
+
+    desk.record(&a_step(1));
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 1 },
+        actions: 1,
+    });
+
+    let DeskState::Over(how) = attendant.standing() else {
+        panic!("it is over");
+    };
+    assert!(how.contains("ending : OutOfSteps { limit: 1 }"), "{how}");
+    let steps = attendant.steps().expect("steps");
+    assert!(steps.contains("\"step\":1"), "{steps}");
+}
+
+/// A question taken away because nobody will answer it (the run was stopped)
+/// goes with any answer to it, so nothing reading the desk afterwards takes
+/// them for a live impasse.
+#[test]
+fn a_withdrawn_question_is_gone_with_its_answer() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-withdrawn");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    std::fs::write(dir.join("ask.json"), r#"{"kind":"which_action"}"#).expect("asked");
+    attendant
+        .answer(&serde_json::json!({"operation": "back"}), || ())
+        .expect("answered");
+
+    attendant.withdraw();
+
+    assert_eq!(attendant.standing(), DeskState::Working);
+    assert!(!dir.join("answer.json").exists(), "the answer to it");
+}
+
+/// A fresh desk is made when there is none, as a first run needs, and one an
+/// earlier run left is emptied: its question, answer, steps and ending all
+/// belong to that run.
+#[test]
+fn a_fresh_desk_holds_nothing_of_an_earlier_run() {
+    use jev_pilot::desk::{Attendant, DeskState};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-fresh");
+    let _ = std::fs::remove_dir_all(&dir);
+    let attendant = Attendant::fresh(dir.clone()).expect("made");
+    assert!(dir.is_dir());
+    for (name, left) in [
+        ("ask.json", r#"{"kind":"which_action","step":7}"#),
+        ("answer.json", r#"{"operation":"tap"}"#),
+        ("steps.jsonl", "{\"step\":7}\n"),
+        ("ending.json", r#"{"ending":"ErrorScreen","actions":4}"#),
+    ] {
+        std::fs::write(dir.join(name), left).expect("left by the last run");
+    }
+
+    let again = Attendant::fresh(dir.clone()).expect("emptied");
+
+    assert_eq!(again.standing(), DeskState::Working);
+    assert_eq!(again.steps(), None);
+    assert!(
+        !dir.join("answer.json").exists(),
+        "an answer meant for the last run"
+    );
+    assert_eq!(attendant.dir(), dir.as_path());
+}

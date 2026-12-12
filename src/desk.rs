@@ -381,6 +381,164 @@ impl Closing<'_> {
     }
 }
 
+/// The answering end of a desk: whatever reads a run's questions from outside
+/// it and writes the answers.
+///
+/// The MCP server is one; any program that writes `answer.json` is another.
+/// The rules both ends depend on live here beside the run's own end, so they
+/// are kept in one place: read the question before writing the answer, write
+/// the answer before announcing it, and never hand back a question that has
+/// just been answered.
+///
+/// Every call is one look or one write and returns at once. Waiting is the
+/// caller's, because how long to wait, and on what, differs between them.
+#[derive(Debug, Clone)]
+pub struct Attendant {
+    dir: PathBuf,
+}
+
+impl Attendant {
+    /// An attendant at a desk made ready for a new run.
+    ///
+    /// A desk is reused from run to run, and one that was stopped was killed
+    /// where it stood, often in the middle of a question. Left there, the new
+    /// run's first wait came back with the old question, and an answer given
+    /// to it was read by the new run as its own.
+    ///
+    /// # Errors
+    /// Returns the error from making the directory.
+    pub fn fresh(dir: PathBuf) -> std::io::Result<Self> {
+        start_clean(&dir)?;
+        Ok(Self { dir })
+    }
+
+    /// How the run stands, as its desk shows it now.
+    ///
+    /// A question is only one once it reads as JSON: the run writes it in
+    /// place, and a look that lands between the file appearing and its words
+    /// arriving would otherwise hand back an empty question.
+    ///
+    /// An ending outranks a question: a run that has written how it ended
+    /// will read no answer.
+    #[must_use]
+    pub fn standing(&self) -> DeskState {
+        if let Some(how) = self.ending() {
+            return DeskState::Over(how);
+        }
+        match std::fs::read_to_string(self.dir.join(ASK)) {
+            Ok(question) if serde_json::from_str::<serde_json::Value>(&question).is_ok() => {
+                DeskState::Asking(question)
+            }
+            _ => DeskState::Working,
+        }
+    }
+
+    /// Answer the question on the desk, then call `nudge` to say so.
+    ///
+    /// The nudge comes after the answer is written, so a run woken by it
+    /// finds the answer already there. Woken first, it would look at a desk
+    /// with nothing on it and go back to waiting.
+    ///
+    /// # Errors
+    /// Returns the error from writing the answer; `nudge` is not called then.
+    pub fn answer(
+        &self,
+        answer: &serde_json::Value,
+        nudge: impl FnOnce(),
+    ) -> std::io::Result<Answered> {
+        // Read before the answer is written: this is the question being
+        // answered, and must not be handed back as a new one.
+        let question = std::fs::read_to_string(self.dir.join(ASK)).ok();
+        std::fs::write(self.dir.join(ANSWER), answer.to_string())?;
+        nudge();
+        Ok(Answered { question })
+    }
+
+    /// The ending record, written out for a reader, once it is all there.
+    fn ending(&self) -> Option<String> {
+        let raw = std::fs::read_to_string(self.dir.join(ENDING)).ok()?;
+        let record: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let mut said = String::new();
+        for (key, label) in [
+            ("ending", "ending : "),
+            ("actions", "actions: "),
+            ("note", "note   : "),
+        ] {
+            match record.get(key) {
+                Some(serde_json::Value::String(text)) => {
+                    let _ = writeln!(said, "{label}{text}");
+                }
+                Some(other) => {
+                    let _ = writeln!(said, "{label}{other}");
+                }
+                None => (),
+            }
+        }
+        Some(said.trim_end().to_owned())
+    }
+
+    /// The run's transcript so far, one JSON line per step, or `None` before
+    /// its first step.
+    #[must_use]
+    pub fn steps(&self) -> Option<String> {
+        std::fs::read_to_string(self.dir.join(STEPS))
+            .ok()
+            .filter(|steps| !steps.trim().is_empty())
+    }
+
+    /// Take the question, and any answer to it, off the desk.
+    ///
+    /// For a run that will never read them: one that was stopped is killed
+    /// where it stands and cannot take its own question away. Errors are
+    /// ignored, because a file that is not there is the state wanted.
+    pub fn withdraw(&self) {
+        let _ = std::fs::remove_file(self.dir.join(ASK));
+        let _ = std::fs::remove_file(self.dir.join(ANSWER));
+    }
+
+    /// Where the desk is.
+    ///
+    /// For what lives beside the desk without being part of it, such as the
+    /// output of a run the MCP server started.
+    #[must_use]
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// How the run stands, not counting the question just answered.
+    #[must_use]
+    pub fn standing_after(&self, answered: &Answered) -> DeskState {
+        match self.standing() {
+            DeskState::Asking(question) if answered.question.as_ref() == Some(&question) => {
+                DeskState::Working
+            }
+            state => state,
+        }
+    }
+}
+
+/// How a run stands, as seen from its desk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeskState {
+    /// It stopped to ask, and this is the question, as the run wrote it.
+    Asking(String),
+    /// It is over, and this is how it went.
+    Over(String),
+    /// Neither asking nor over.
+    Working,
+}
+
+/// A question that has just been answered.
+///
+/// The run takes its question away in its own time, so for a moment after an
+/// answer is written the question it answers is still on the desk. Kept, so
+/// that moment is not reported as a new question.
+#[derive(Debug, Clone)]
+pub struct Answered {
+    question: Option<String>,
+}
+
 /// Make the folder, and take away anything an earlier run left in it.
 ///
 /// Removal errors are ignored: a file that is not there is the state wanted.
