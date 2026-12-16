@@ -151,15 +151,31 @@ impl Adb {
         ])
     }
 
-    /// Type into whatever currently has focus.
+    /// Type into whatever currently has focus, with these invocations in
+    /// order.
+    ///
+    /// More than one only for text holding `%s`, which `input text` types as a
+    /// space. It has no escape for it (`%%s` is a percent and a space), so the
+    /// text is cut between the two characters.
     ///
     /// # Errors
     /// Returns [`TextError::NotAscii`] for text the IME cannot deliver.
-    pub fn type_text_args(&self, text: &str) -> Result<Vec<String>, TextError> {
+    pub fn type_text_args(&self, text: &str) -> Result<Vec<Vec<String>>, TextError> {
         if let Some(offender) = text.chars().find(|c| !c.is_ascii()) {
             return Err(TextError::NotAscii { offender });
         }
-        Ok(self.targeted(&["shell", "input", "text", &shell_quote(text)]))
+        let mut typing = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("%s") {
+            let (piece, after) = rest.split_at(at + 1);
+            typing.push(piece);
+            rest = after;
+        }
+        typing.push(rest);
+        Ok(typing
+            .iter()
+            .map(|piece| self.targeted(&["shell", "input", "text", &shell_quote(piece)]))
+            .collect())
     }
 
     /// How many characters [`Adb::clear_field_args`] deletes.
@@ -962,7 +978,10 @@ impl<H: Host> super::Device for AdbDevice<H> {
             super::Command::TypeText { text, .. } => {
                 let typing = self.adb.type_text_args(text).map_err(AdbError::Text)?;
                 self.host.adb(&self.adb.clear_field_args())?;
-                typing
+                for piece in &typing {
+                    self.host.adb(piece)?;
+                }
+                return Ok(super::Performed::Done);
             }
             // Gesture navigation has no recents key binding, so the key event
             // is accepted and does nothing. Swipe instead.
