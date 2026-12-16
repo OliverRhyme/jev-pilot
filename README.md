@@ -868,6 +868,8 @@ error; when a device fails while typing one, what it said is dropped, because
 jev-pilot secret set dbp/ana/bank-password        # the value from stdin, never an argument
 jev-pilot secret generate dbp/ana/pin --digits 6  # a random PIN, shown to nobody
 jev-pilot secret generate dbp/ana/app-password    # a random 20-character password
+jev-pilot secret generate dbp/ana/web-password --length 12 \
+  --min-upper 2 --min-lower 2 --min-digits 2 --min-special 2 --special '-#$%&*+_@!?'
 jev-pilot secret ls dbp/                          # names only
 jev-pilot secret rm dbp/ana/bank-password
 ```
@@ -879,7 +881,11 @@ replace a value already filed unless given `--replace`: it is for a value someon
 must choose and nobody may see, such as the PIN an account asks for at
 activation and then asks for again. A generated password has an upper-case
 letter, a lower-case letter, a digit and a symbol, from characters every
-keyboard and `adb shell input text` can type.
+keyboard and `adb shell input text` can type. Where an app's rules ask for
+more, `--min-upper`, `--min-lower`, `--min-digits` and `--min-special` say how
+many of each it must have, and `--special` names the only symbols it may use
+(`--min-special 0 --special ''` for none). Rules that do not fit in the length
+are refused and nothing is filed.
 
 Items are generic passwords under the service `jev-pilot`, account `<name>`,
 created with the Keychain's default access list, which trusts the program that

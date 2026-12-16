@@ -728,6 +728,75 @@ pub enum Shape {
     /// A password of this many characters, with at least one upper-case
     /// letter, one lower-case letter, one digit and one symbol.
     Length(usize),
+    /// A password that meets an app's own rules.
+    Ruled(Rules),
+}
+
+/// What an app asks of a password.
+///
+/// The defaults are what a password has when nothing is said: one of each
+/// kind, from symbols every keyboard can type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// How many characters it has.
+    pub length: usize,
+    /// The fewest upper-case letters.
+    pub upper: usize,
+    /// The fewest lower-case letters.
+    pub lower: usize,
+    /// The fewest digits.
+    pub digits: usize,
+    /// The fewest symbols.
+    pub special: usize,
+    /// The symbols it may have; no other is used.
+    pub symbols: Symbols,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            length: DEFAULT_LENGTH,
+            upper: 1,
+            lower: 1,
+            digits: 1,
+            special: 1,
+            symbols: Symbols::default(),
+        }
+    }
+}
+
+/// A set of symbols a password may use.
+///
+/// Held as a set, one bit per ASCII character, so a symbol written twice is
+/// not picked twice as often.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Symbols(u128);
+
+impl Symbols {
+    /// These symbols, or `None` when one of them is not a visible ASCII
+    /// character other than a letter or a digit.
+    #[must_use]
+    pub fn new(symbols: &str) -> Option<Self> {
+        symbols
+            .bytes()
+            .try_fold(0, |set, byte| {
+                byte.is_ascii_punctuation().then(|| set | 1 << byte)
+            })
+            .map(Self)
+    }
+
+    /// Each symbol, once.
+    fn bytes(self) -> Vec<u8> {
+        (0..128).filter(|byte| self.0 & (1 << byte) != 0).collect()
+    }
+}
+
+/// Ones every keyboard and `adb shell input text` type, and none a shell or a
+/// form treats specially.
+impl Default for Symbols {
+    fn default() -> Self {
+        Self(SYMBOLS.iter().fold(0, |set, byte| set | 1 << *byte))
+    }
 }
 
 impl Shape {
@@ -741,7 +810,7 @@ impl Shape {
     pub const MAX_LENGTH: usize = 128;
 }
 
-/// Symbols a password may use: ones every keyboard and `adb shell input text`
+/// Symbols a password may use unless told otherwise: ones every keyboard and `adb shell input text`
 /// type, and none a shell or a form treats specially.
 const SYMBOLS: &[u8] = b"!#%+-.:=?@^_~";
 /// Letters, without the ones easily misread for a digit.
@@ -752,40 +821,67 @@ const DIGITS: &[u8] = b"0123456789";
 /// A random value of this shape, from the operating system's entropy source.
 ///
 /// # Errors
-/// Returns [`GenerateError`] for a size outside the shape's limits, or when
-/// the system gives no randomness.
+/// Returns [`GenerateError`] for a size outside the shape's limits, for rules
+/// no password can meet, or when the system gives no randomness.
 pub fn generate(shape: Shape) -> Result<SecretValue, GenerateError> {
-    let mut chars: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
-    match shape {
+    let rules = match shape {
         Shape::Digits(n) => {
             if !(Shape::MIN_DIGITS..=Shape::MAX_DIGITS).contains(&n) {
                 return Err(GenerateError::Size(shape));
             }
+            let mut chars = Zeroizing::new(Vec::with_capacity(n));
             for _ in 0..n {
                 chars.push(pick(DIGITS)?);
             }
+            return Ok(written(&chars));
         }
-        Shape::Length(n) => {
-            if !(Shape::MIN_LENGTH..=Shape::MAX_LENGTH).contains(&n) {
-                return Err(GenerateError::Size(shape));
-            }
-            let all: Vec<u8> = [UPPER, LOWER, DIGITS, SYMBOLS].concat();
-            for class in [UPPER, LOWER, DIGITS, SYMBOLS] {
-                chars.push(pick(class)?);
-            }
-            while chars.len() < n {
-                chars.push(pick(&all)?);
-            }
-            // The four required characters are moved to random places.
-            for at in (1..chars.len()).rev() {
-                let other = below(at + 1)?;
-                chars.swap(at, other);
-            }
+        Shape::Length(length) => Rules {
+            length,
+            ..Rules::default()
+        },
+        Shape::Ruled(rules) => rules,
+    };
+    let length = rules.length;
+    if !(Shape::MIN_LENGTH..=Shape::MAX_LENGTH).contains(&length) {
+        return Err(GenerateError::Size(shape));
+    }
+    let symbols = rules.symbols.bytes();
+    if rules.special > 0 && symbols.is_empty() {
+        return Err(GenerateError::NoSymbols);
+    }
+    let classes = [
+        (UPPER, rules.upper),
+        (LOWER, rules.lower),
+        (DIGITS, rules.digits),
+        (&symbols, rules.special),
+    ];
+    let required = classes
+        .iter()
+        .fold(0_usize, |sum, (_, least)| sum.saturating_add(*least));
+    if required > length {
+        return Err(GenerateError::Crowded { required, length });
+    }
+    let mut chars = Zeroizing::new(Vec::with_capacity(length));
+    for (class, least) in classes {
+        for _ in 0..least {
+            chars.push(pick(class)?);
         }
     }
-    Ok(SecretValue::new(
-        chars.iter().copied().map(char::from).collect(),
-    ))
+    let all = classes.map(|(class, _)| class).concat();
+    while chars.len() < length {
+        chars.push(pick(&all)?);
+    }
+    // The required characters are moved to random places.
+    for at in (1..chars.len()).rev() {
+        let other = below(at + 1)?;
+        chars.swap(at, other);
+    }
+    Ok(written(&chars))
+}
+
+/// ASCII characters as a secret's value.
+fn written(chars: &[u8]) -> SecretValue {
+    SecretValue::new(chars.iter().copied().map(char::from).collect())
 }
 
 /// One byte of a set, chosen uniformly.
@@ -812,6 +908,15 @@ fn below(n: usize) -> Result<usize, GenerateError> {
 pub enum GenerateError {
     /// The size is outside what the shape allows.
     Size(Shape),
+    /// The rules ask for more characters than the password has.
+    Crowded {
+        /// How many the rules ask for.
+        required: usize,
+        /// How many the password has.
+        length: usize,
+    },
+    /// The rules ask for a symbol and allow none.
+    NoSymbols,
     /// The system gave no randomness.
     Entropy,
 }
@@ -825,7 +930,14 @@ impl fmt::Display for GenerateError {
                 Shape::MIN_DIGITS,
                 Shape::MAX_DIGITS
             ),
-            Self::Size(Shape::Length(_)) => write!(
+            Self::Crowded { required, length } => write!(
+                f,
+                "the rules ask for at least {required} characters, and the password has {length}"
+            ),
+            Self::NoSymbols => {
+                f.write_str("the rules ask for a symbol, and there are none to choose from")
+            }
+            Self::Size(Shape::Length(_) | Shape::Ruled(_)) => write!(
                 f,
                 "a password is {} to {} characters",
                 Shape::MIN_LENGTH,

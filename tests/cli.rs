@@ -1078,3 +1078,81 @@ fn a_secret_can_be_generated_as_digits_or_a_password() {
     }
     assert!(jev_pilot::cli::USAGE.contains("jev-pilot secret generate"));
 }
+
+/// The classes an app's rules ask for are said on the same line, so the value
+/// never passes through anything else.
+#[test]
+fn a_generated_password_can_be_given_an_apps_rules() {
+    use jev_pilot::secret::{Rules, Shape, Symbols};
+    assert_eq!(
+        parsed(&[
+            "secret",
+            "generate",
+            "dbp/a/app-password",
+            "--min-upper",
+            "2",
+            "--min-lower",
+            "3",
+            "--length",
+            "12",
+            "--min-digits",
+            "4",
+            "--min-special",
+            "1",
+            "--special",
+            "-#$%&*+_@!?",
+        ]),
+        Invocation::Secret(SecretCommand::Generate {
+            name: named("dbp/a/app-password"),
+            shape: Shape::Ruled(Rules {
+                length: 12,
+                upper: 2,
+                lower: 3,
+                digits: 4,
+                special: 1,
+                symbols: Symbols::new("-#$%&*+_@!?").expect("symbols"),
+            }),
+            replace: false,
+        })
+    );
+    assert_eq!(
+        parsed(&[
+            "secret",
+            "generate",
+            "dbp/a/app-password",
+            "--min-digits",
+            "2"
+        ]),
+        Invocation::Secret(SecretCommand::Generate {
+            name: named("dbp/a/app-password"),
+            shape: Shape::Ruled(Rules {
+                digits: 2,
+                ..Rules::default()
+            }),
+            replace: false,
+        }),
+        "what is not said is as it is without rules"
+    );
+    for bad in [
+        &["--digits", "6", "--min-upper", "2"][..],
+        &["--min-upper", "2", "--digits", "6"],
+        &["--digits", "6", "--special", "#"],
+        &["--min-upper", "two"],
+        &["--min-upper"],
+        &["--special", "abc"],
+        &["--special"],
+        &["--length", "12", "--length", "14"],
+    ] {
+        let line = ["secret", "generate", "dbp/a/pin"].iter().chain(bad);
+        assert!(parse(line.map(|w| (*w).to_owned())).is_err(), "{bad:?}");
+    }
+    for flag in [
+        "--min-upper",
+        "--min-lower",
+        "--min-digits",
+        "--min-special",
+        "--special",
+    ] {
+        assert!(jev_pilot::cli::USAGE.contains(flag), "{flag}");
+    }
+}
