@@ -56,7 +56,8 @@ node --test 'extension/test/*.test.js'
   extension's, and `JEV_PILOT_RECORD=1` records them again.
 - Running against hardware: `cargo run -- "<goal>"` (the `jev-pilot` binary; `--help` shows the
   flags), plus `cargo run -- observe`, `devices`, `helper [install]`. You need `TYPESAFE_API_KEY`
-  or `TYPESAFE_API_KEY_FILE` (see `.env.example`) and an attached Android device.
+  or `TYPESAFE_API_KEY_FILE` (see `.env.example`) and an attached Android device or, on a Mac with
+  Xcode, a running iOS Simulator.
 - Running against a browser: `cargo run --features browser -- observe --browser fresh --headless
   --open <url>` needs no key and no sign-in (Chrome for Testing, Chromium or Chrome; `--chrome`
   names one). `--browser extension` and `--browser attach` drive the owner's own Chrome; leave
@@ -99,8 +100,9 @@ screen, and the loop does not know which it is driving.
   (`name`, `operations`), and nothing about reading screens. The readers are each device's own:
   `Android::parse_hierarchy` and `Ios::parse_hierarchy` are inherent methods, and the browser
   reads a `PageRead` with `Browser::snapshot_from` (a browser fixture is a `PageRead` in JSON,
-  deserialised by the test). The Android reader is verified on a Pixel 8 Pro. The iOS reader has
-  never run on hardware, and its fixture was written by hand.
+  deserialised by the test). The Android reader is verified on a Pixel 8 Pro. The iOS reader is
+  verified on an iPhone 16 Simulator, whose screens are in `tests/fixtures/ios/`. `platform::code`
+  holds the words that name a one-time-code field, shared by both phones.
 - **`device`**: `Device` turns an `Act` into a `Command`. It also answers for its platform:
   `Device::platform()` is required (not defaulted, so a wrapping adapter such as `Session` must
   pass it on), and `Pilot::new(device, judge)` takes the operations and the platform's name from
@@ -124,7 +126,15 @@ screen, and the loop does not know which it is driving.
   2.5s), holds the helper's tunnel and session token, pushes the token again once on a 401, and
   delivers helper gestures; `AdbDevice` keeps the shell gestures, display size, navigation mode
   and installing. `helper.rs` holds the helper's constants, provisioning, ping and gesture bodies.
-  The reader is chosen once per run, because a `uiautomator dump` unbinds the helper's
+  `loopback` makes the one loopback request for both phones. `attached` is what `devices` lists and
+  which one a command drives when none is named.
+  `simulator` (feature `ios`) drives an iOS Simulator through the UI test in `ios/`, over its own
+  `Mac` seam (programs, files, a request, a clock), which `tests/simulator.rs` scripts. The runner is
+  embedded with `include_str!`, built by the owner's Xcode on first use under
+  `~/Library/Caches/jev-pilot/ios`, keyed by its source and the Xcode build, and left up between
+  commands. XCTest records typed text in plain words, so `reach` shuts its log and deletes its files
+  before anything is typed and refuses to go on when it cannot; keep that order.
+  The Android reader is chosen once per run, because a `uiautomator dump` unbinds the helper's
   accessibility service; a withheld screen is borrowed for that screen alone. Opening the link
   never installs anything.
 - **`desk`**: where an impasse question goes. The terminal (stdin) and `<desk>/answer.json` are
@@ -261,6 +271,14 @@ This is a Gradle project with `service`, `reader` and `shared` modules. The crat
 `include_bytes!`/`include_str!`. After changing the helper, run `helper/build.sh` (it needs the
 Android SDK and JDK 21), then commit both APKs and both manifests together. Installing the helper
 must never happen silently.
+
+## The iOS runner (`ios/`)
+
+An Xcode project with one UI test, `Runner.testServe`, which answers `/ping`, `/screen`, `/action`
+and `/quit` on loopback until it has been idle for ten minutes. There is nothing to build or commit
+but its source: a change to it changes the key, and the next use builds it again. CI does not compile
+it, so try a change on a Mac with `cargo run -- observe` and a Simulator running. A new file there
+also goes in `SOURCES` in `src/device/simulator.rs`.
 
 ## Conventions
 

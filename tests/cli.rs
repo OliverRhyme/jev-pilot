@@ -1156,3 +1156,68 @@ fn a_generated_password_can_be_given_an_apps_rules() {
         assert!(jev_pilot::cli::USAGE.contains(flag), "{flag}");
     }
 }
+
+const SIMULATOR: &str = "B6FC2060-014A-44B3-BC4F-F119F7539526";
+
+/// An iPhone handed to adb fails with words about adb, which send whoever
+/// reads them looking for a cable. Its id has a shape no Android serial has, so
+/// the answer can be the plain one.
+#[test]
+fn a_physical_iphone_is_told_it_is_not_supported_yet() {
+    for id in [
+        "00008140-001A2B3C4D5E601C",
+        "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+    ] {
+        for line in [
+            &["--device", id, "Open the Storage screen"][..],
+            &["observe", "--device", id],
+            &["helper", "--device", id],
+        ] {
+            let error = parse(line.iter().map(|w| (*w).to_owned())).expect_err(id);
+            let said = error.to_string();
+            assert!(
+                said.contains("a physical iPhone or iPad is not supported yet"),
+                "{line:?}: {said}"
+            );
+            assert!(said.contains(id), "{said}");
+        }
+    }
+}
+
+#[test]
+fn a_simulator_is_a_device() {
+    for id in [SIMULATOR, &SIMULATOR.to_lowercase()] {
+        assert!(jev_pilot::cli::is_simulator_id(id));
+        assert!(parse(["observe", "--device", id].map(ToOwned::to_owned)).is_ok());
+        assert!(parse(["--device", id, "Sign in"].map(ToOwned::to_owned)).is_ok());
+    }
+    assert!(!jev_pilot::cli::is_simulator_id("emulator-5554"));
+}
+
+/// The helper is an Android app. A Simulator needs nothing installed first.
+#[test]
+fn a_simulator_has_no_helper_to_install() {
+    let error = parse(["helper", "install", "--device", SIMULATOR].map(ToOwned::to_owned))
+        .expect_err("there is none");
+
+    assert!(error.to_string().contains("Android"), "{error}");
+}
+
+/// What adb calls its devices stays a device: a USB serial, an emulator, an
+/// address, and a phone paired over Wi-Fi.
+#[test]
+fn an_android_serial_is_never_taken_for_an_ios_id() {
+    for serial in [
+        "39021FDJH0026X",
+        "emulator-5554",
+        "192.168.1.20:5555",
+        "adb-39021FDJH0026X-aBcDeF._adb-tls-connect._tcp",
+        "0123456789ABCDEF",
+        "a1b2c3d4",
+    ] {
+        assert!(
+            parse(["observe", "--device", serial].map(ToOwned::to_owned)).is_ok(),
+            "{serial}"
+        );
+    }
+}

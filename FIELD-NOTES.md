@@ -476,3 +476,48 @@ While the keypad waits for more keys, neither the claims, the goal's score nor a
 verdict finishes the run now. A keypad that goes away part way through is looked
 for once more and is then an impasse, and the ending carries the count. Checked
 against scripted screens; not yet seen on hardware.
+
+## 2026-12-16 — iOS Simulator, a first contact (iPhone 16, iOS 18.6, Xcode 27.3)
+
+Screens read through a UI test of our own: a small SwiftUI sign-in app, Settings
+and the home screen. The reader had been written from the documentation alone,
+and most of what it assumed about a form was wrong.
+
+- **An empty field was not a row.** It has no label and no value, only a
+  placeholder, so a sign-in page offered nothing to sign in with. A filled one
+  was named after what it held.
+- **The keyboard was 30 rows**, every letter a button. It has a window of its
+  own, with the suggestions above it, and the whole window is left out.
+- **A SwiftUI toggle is a switch inside a switch.** The outer one is as wide as
+  the row, and a tap in its middle lands on the words and does nothing. The row
+  takes the outer one's name and the inner one's place.
+- **Settings rows are cells holding a button holding the words**, and were
+  offered twice, with an image's file name as the detail.
+- **A one-time-code field looks like any other.** It is told by its name, as on
+  Android.
+
+XCTest also behaves in ways a driver has to know:
+
+- **It logs what it types.** `Typing hunter2%s!` was in the Simulator's unified
+  log and in two files of the running test, and the words are in the result
+  bundle at the end. Turning the subsystem's log off on the Simulator stops the
+  first; the files are deleted while open.
+- **Touching an app under a permission prompt answers the prompt.** Gestures go
+  through the home screen's coordinates instead, and the prompt is read as the
+  screen.
+- **Activating an app that is not installed holds it for a minute**, so that is
+  asked of `simctl` first.
+- **An app still counts as in front** under the app switcher, and for a moment
+  after Home. Home in the switcher goes back to the last app; it takes a second
+  press to reach the home screen.
+- **Its `xcodebuild` outlives a runner that is killed**, and waits for it. It is
+  ended by name.
+
+A run then signed in end to end: email, a password and a code from `secret:`,
+a toggle, two buttons, and done on the first screen. 20s over 13 steps, with
+reads of 45 to 113ms. The password was then looked for in the Simulator's log,
+the Mac's log, jev-pilot's files and the temporary folder, and was in none.
+
+Still open: `quiet` (how long the screen has been still) is not reported on iOS;
+in the app switcher a card mostly under another is listed as out of reach; and
+a system alert over an app is shown as that app's.

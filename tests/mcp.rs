@@ -890,6 +890,22 @@ fn secret_references_are_passed_on_as_references() {
     assert_eq!(request.keys.as_deref(), Some("secret:dbp/ana/pin"));
 }
 
+/// A client told iPhones work will hand one over, so it is told which iOS
+/// devices are driven and which are not.
+#[test]
+fn the_guidance_claims_no_platform_that_is_not_driven() {
+    let guidance = jev_pilot::mcp::GUIDANCE;
+    assert!(
+        guidance
+            .starts_with("Drives an Android device, an iOS Simulator or a tab of a web browser"),
+        "{guidance}"
+    );
+    assert!(
+        guidance.contains("A physical iPhone is not supported yet"),
+        "{guidance}"
+    );
+}
+
 /// The guidance tells an agent how to have a secret typed, and that it will
 /// never be shown one.
 #[test]

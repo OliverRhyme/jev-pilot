@@ -84,7 +84,8 @@ pub struct BrowserArgs {
 /// What looking at a screen takes.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct ObserveArgs {
-    /// Which device, when more than one is attached.
+    /// Which device, when more than one is attached: an Android serial, or an
+    /// iOS Simulator's id.
     pub device: Option<String>,
     /// A browser tab to look at instead of a device.
     pub browser: Option<BrowserArgs>,
@@ -100,7 +101,7 @@ pub struct DevicesArgs {
 /// What the helper tool takes.
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct HelperArgs {
-    /// Which device, when more than one is attached.
+    /// Which Android device, when more than one is attached.
     pub device: Option<String>,
     /// Install and enable it, rather than only reporting.
     pub install: Option<bool>,
@@ -113,7 +114,8 @@ pub struct StartArgs {
     /// find the app — pass `app` for that. Put the steps in `plan` rather than
     /// in this sentence, and a PIN in `keys`.
     pub goal: String,
-    /// Which device, when more than one is attached.
+    /// Which device, when more than one is attached: an Android serial, or an
+    /// iOS Simulator's id.
     pub device: Option<String>,
     /// A web browser to drive instead of a device.
     pub browser: Option<BrowserArgs>,
@@ -410,7 +412,8 @@ impl Pilot {
 
     /// List the devices attached to this machine.
     #[tool(
-        description = "List the devices attached to this machine, or with `browser` a \
+        description = "List the Android devices attached to this machine and the iOS Simulators running \
+                       on it, each with its platform, or with `browser` a \
                        browser's tabs, so a later call can name one. Changes nothing.",
         annotations(title = "List devices", read_only_hint = true)
     )]
@@ -688,7 +691,8 @@ pub const TABS_OVER_MCP: &str = tabs_over_mcp!();
 /// the fold, a floor lowered in the belief it only made things quicker.
 pub const GUIDANCE: &str = concat!(
     "\
-Drives an Android or iOS device, or a tab of a web browser, towards a goal. \
+Drives an Android device, an iOS Simulator or a tab of a web browser towards a goal. A physical \
+iPhone is not supported yet. \
 Code enumerates what the screen allows and a model picks one of those, so \
 nothing here can invent a coordinate or name a row that is not on screen.
 

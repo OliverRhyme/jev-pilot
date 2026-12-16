@@ -531,6 +531,13 @@ pub enum CliError {
     /// Apart from [`CliError::BadValue`] so the refusal can say what would be
     /// accepted: the rule is not one a caller guesses from the value alone.
     ForeignEndpoint(String),
+    /// The id of a physical iPhone or iPad given as the device.
+    ///
+    /// Refused here rather than left to adb, whose "device not found" sends
+    /// whoever reads it looking for a cable.
+    IosDevice(String),
+    /// An iOS Simulator given to `helper`, which is about an Android app.
+    NoHelper(String),
     /// A value that is not what that flag accepts.
     BadValue {
         /// The flag.
@@ -593,6 +600,16 @@ impl core::fmt::Display for CliError {
         match self {
             Self::UnknownFlag(flag) => write!(f, "unknown option {flag}"),
             Self::MissingValue(flag) => write!(f, "{flag} needs a value"),
+            Self::IosDevice(id) => write!(
+                f,
+                "{id}: a physical iPhone or iPad is not supported yet; on iOS, jev-pilot drives a \
+                 Simulator"
+            ),
+            Self::NoHelper(id) => write!(
+                f,
+                "{id} is an iOS Simulator; the helper is an Android app, and a Simulator \
+                 needs nothing installed first"
+            ),
             Self::BadValue { flag, got } => write!(f, "{flag} cannot be {got:?}"),
             Self::ForeignEndpoint(got) => write!(
                 f,
@@ -673,7 +690,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         }
         match word.as_str() {
             "--" => options_ended = true,
-            "--device" | "-d" => device = Some(value(&mut args, "--device")?),
+            "--device" | "-d" => device = Some(phone(&mut args)?),
             "--accept" | "-a" => accept.push(value(&mut args, "--accept")?),
             "--desk" => desk = Some(std::path::PathBuf::from(value(&mut args, "--desk")?)),
             "--steps" => {
@@ -1060,7 +1077,7 @@ fn observe(mut args: impl Iterator<Item = String>) -> Result<Invocation, CliErro
             continue;
         }
         match word.as_str() {
-            "--device" | "-d" => device = Some(value(&mut args, "--device")?),
+            "--device" | "-d" => device = Some(phone(&mut args)?),
             other => return Err(CliError::UnknownFlag(other.to_owned())),
         }
     }
@@ -1350,7 +1367,13 @@ fn helper(mut args: impl Iterator<Item = String>) -> Result<Invocation, CliError
     while let Some(word) = args.next() {
         match word.as_str() {
             "install" => install = true,
-            "--device" | "-d" => device = Some(value(&mut args, "--device")?),
+            "--device" | "-d" => {
+                let named = phone(&mut args)?;
+                if is_simulator_id(&named) {
+                    return Err(CliError::NoHelper(named));
+                }
+                device = Some(named);
+            }
             other => return Err(CliError::UnknownFlag(other.to_owned())),
         }
     }
@@ -1395,14 +1418,45 @@ fn value(args: &mut impl Iterator<Item = String>, flag: &'static str) -> Result<
     args.next().ok_or(CliError::MissingValue(flag))
 }
 
+/// The device named after `--device`.
+fn phone(args: &mut impl Iterator<Item = String>) -> Result<String, CliError> {
+    let named = value(args, "--device")?;
+    if matches!(hex_groups(&named)[..], [8, 16] | [40]) {
+        return Err(CliError::IosDevice(named));
+    }
+    Ok(named)
+}
+
+/// Whether this is an iOS Simulator's id, which is a UUID. adb has no serial
+/// of that shape.
+#[must_use]
+pub fn is_simulator_id(id: &str) -> bool {
+    hex_groups(id)[..] == [8, 4, 4, 4, 12]
+}
+
+/// How long each dash-separated group of an id in hex digits is; empty for an
+/// id that has anything else in it.
+///
+/// Xcode's ids are told by this. A phone's since 2018 is eight and sixteen
+/// digits, and an older phone's forty. adb has none of these shapes: its
+/// serials are shorter, or addresses, or have letters past F.
+fn hex_groups(id: &str) -> Vec<usize> {
+    if id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        id.split('-').map(str::len).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// What to print for `--help`.
 pub const USAGE: &str = "\
-jev-pilot — drive an Android device, or a web browser, toward a goal
+jev-pilot — drive an Android device, an iOS Simulator or a web browser toward a goal
 
 USAGE
   jev-pilot [options] \"<goal>\"       pursue a goal
-  jev-pilot devices                   list attached devices (or, with
-                                      --browser, a browser's tabs)
+  jev-pilot devices                   list attached devices and running iOS
+                                      Simulators (or, with --browser, a
+                                      browser's tabs)
   jev-pilot observe                   print what the next step would be offered
   jev-pilot helper [install]          report on, or install, the on-device helper
   jev-pilot extension install         set up the bridge to Chrome's jev-pilot
@@ -1439,12 +1493,14 @@ USAGE
   jev-pilot --version                 say which version this is
 
 OPTIONS
-  -d, --device <serial>   which device, when more than one is attached
+  -d, --device <serial>   which device, when more than one is attached: an
+                          Android serial, or an iOS Simulator's id
   -a, --accept <claim>    a claim that must hold on screen before success is
                           accepted; repeatable. Only write claims about text
                           the final screen actually shows.
       --steps <n>         how many steps before giving up (default 15)
-      --app <package>     the app the goal is about; it is brought to the
+      --app <package>     the app the goal is about, by its package name or
+                          (iOS) bundle id; it is brought to the
                           front first, and the run knows when it has left it
       --text <field>=<words>
                           what to type into a field whose name contains

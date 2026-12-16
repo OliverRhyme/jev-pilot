@@ -60,7 +60,7 @@ jev-pilot-os = { path = "jev-pilot-os" }
 default = ["android", "ios", "http", "keychain"]
 # UIAutomator hierarchy parsing and the Android system gestures.
 android = ["dep:roxmltree"]
-# XCUITest hierarchy parsing and the iOS system gestures.
+# XCUITest hierarchy parsing, the iOS system gestures, and driving a Simulator.
 ios = ["dep:roxmltree"]
 # A blocking HTTP transport. Without it the crate builds the request and you
 # send it with whatever client you already have.
