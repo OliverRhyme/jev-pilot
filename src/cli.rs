@@ -813,9 +813,80 @@ fn checked(words: String, flag: &'static str) -> Result<String, CliError> {
     Ok(words)
 }
 
+/// What `secret generate` is to make, and whether it may replace what is filed.
+fn generated(
+    args: &mut impl Iterator<Item = String>,
+) -> Result<(crate::secret::Shape, bool), CliError> {
+    use crate::secret::{DEFAULT_LENGTH, Rules, Shape, Symbols};
+    let mut shape = None;
+    let mut replace = false;
+    let mut rules = Rules::default();
+    // The first flag that said anything about the rules.
+    let mut asked = None;
+    while let Some(word) = args.next() {
+        let flag = match word.as_str() {
+            "--digits" => "--digits",
+            "--length" => "--length",
+            "--min-upper" => "--min-upper",
+            "--min-lower" => "--min-lower",
+            "--min-digits" => "--min-digits",
+            "--min-special" => "--min-special",
+            "--special" => "--special",
+            "--replace" => {
+                replace = true;
+                continue;
+            }
+            _ => return Err(CliError::UnknownFlag(word)),
+        };
+        if !matches!(flag, "--digits" | "--length") {
+            let got = value(args, flag)?;
+            asked = asked.or(Some(flag));
+            if flag == "--special" {
+                rules.symbols = Symbols::new(&got).ok_or(CliError::BadValue { flag, got })?;
+                continue;
+            }
+            let least = got.parse().map_err(|_| CliError::BadValue { flag, got })?;
+            match flag {
+                "--min-upper" => rules.upper = least,
+                "--min-lower" => rules.lower = least,
+                "--min-digits" => rules.digits = least,
+                _ => rules.special = least,
+            }
+            continue;
+        }
+        if shape.is_some() {
+            return Err(CliError::Conflict {
+                flag: "--digits",
+                with: "--length",
+                instead: "a secret is a PIN of digits or a password, not both",
+            });
+        }
+        let got = value(args, flag)?;
+        let size = got.parse().map_err(|_| CliError::BadValue { flag, got })?;
+        shape = Some(if flag == "--digits" {
+            Shape::Digits(size)
+        } else {
+            Shape::Length(size)
+        });
+    }
+    let shape = match (shape, asked) {
+        (Some(Shape::Digits(_)), Some(flag)) => {
+            return Err(CliError::Conflict {
+                flag: "--digits",
+                with: flag,
+                instead: "a PIN is digits alone, and the rules are a password's",
+            });
+        }
+        (Some(Shape::Length(length)), Some(_)) => Shape::Ruled(Rules { length, ..rules }),
+        (_, Some(_)) => Shape::Ruled(rules),
+        (shape, None) => shape.unwrap_or(Shape::Length(DEFAULT_LENGTH)),
+    };
+    Ok((shape, replace))
+}
+
 /// The rest of `secret`.
 fn secret(mut args: impl Iterator<Item = String>) -> Result<SecretCommand, CliError> {
-    use crate::secret::{DEFAULT_LENGTH, Name, Shape};
+    use crate::secret::Name;
     let name = |got: Option<String>, flag: &'static str| {
         let got = got.ok_or(CliError::MissingValue(flag))?;
         Name::new(&got).map_err(|_| CliError::BadSecret { flag })
@@ -836,36 +907,10 @@ fn secret(mut args: impl Iterator<Item = String>) -> Result<SecretCommand, CliEr
         }
         "generate" => {
             let name = name(args.next(), "secret generate")?;
-            let mut shape = None;
-            let mut replace = false;
-            while let Some(word) = args.next() {
-                let flag = match word.as_str() {
-                    "--digits" => "--digits",
-                    "--length" => "--length",
-                    "--replace" => {
-                        replace = true;
-                        continue;
-                    }
-                    _ => return Err(CliError::UnknownFlag(word)),
-                };
-                if shape.is_some() {
-                    return Err(CliError::Conflict {
-                        flag: "--digits",
-                        with: "--length",
-                        instead: "a secret is a PIN of digits or a password, not both",
-                    });
-                }
-                let got = value(&mut args, flag)?;
-                let size = got.parse().map_err(|_| CliError::BadValue { flag, got })?;
-                shape = Some(if flag == "--digits" {
-                    Shape::Digits(size)
-                } else {
-                    Shape::Length(size)
-                });
-            }
+            let (shape, replace) = generated(&mut args)?;
             SecretCommand::Generate {
                 name,
-                shape: shape.unwrap_or(Shape::Length(DEFAULT_LENGTH)),
+                shape,
                 replace,
             }
         }
@@ -1378,7 +1423,11 @@ USAGE
                                       argument) in the macOS Keychain
   jev-pilot secret generate <name> [--digits <n> | --length <n>] [--replace]
                                       file a random PIN or password, shown to
-                                      nobody (default: a 20-character password)
+                                      nobody (default: a 20-character password).
+                                      For an app's password rules, add any of
+                                      --min-upper, --min-lower, --min-digits and
+                                      --min-special <n> (1 each unless given), and
+                                      --special <symbols>, the only symbols to use
   jev-pilot secret rm <name>          remove a secret
   jev-pilot secret ls [<prefix>]      list secrets' names, never their values
   jev-pilot secret provider set <name> -- <command> [<arg>...]

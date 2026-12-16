@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use crate::act::Operation;
 use crate::judgment::Confidence;
-use crate::pilot::{Ending, Impasse, Resolution, StepReport, Writing};
+use crate::pilot::{Ending, Impasse, KeysEntered, Resolution, StepReport, Writing};
 
 /// Where a question goes, and where an answer may come from.
 ///
@@ -343,11 +343,18 @@ impl Desk {
     pub fn close(&self, how: &Closing<'_>) {
         let _ = std::fs::remove_file(self.dir.join(ASK));
         let record = match how {
-            Closing::Ended { ending, actions } => {
+            Closing::Ended {
+                ending,
+                actions,
+                keys,
+            } => {
                 let mut record = serde_json::json!({
                     "ending": format!("{ending:?}"),
                     "actions": actions,
                 });
+                if let Some(keys) = keys {
+                    record["keys"] = serde_json::json!({ "entered": keys.entered, "of": keys.of });
+                }
                 if let Some(note) = how.note() {
                     record["note"] = note.into();
                 }
@@ -369,6 +376,8 @@ pub enum Closing<'a> {
         ending: &'a Ending,
         /// How many actions the run carried out on the way.
         actions: u32,
+        /// How many of the keys it was given went in, when it was given any.
+        keys: Option<KeysEntered>,
     },
     /// The run could not be carried on, for this reason.
     ///
@@ -380,10 +389,15 @@ pub enum Closing<'a> {
 impl core::fmt::Debug for Closing<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Ended { ending, actions } => f
+            Self::Ended {
+                ending,
+                actions,
+                keys,
+            } => f
                 .debug_struct("Ended")
                 .field("ending", ending)
                 .field("actions", actions)
+                .field("keys", keys)
                 .finish(),
             Self::Failed(why) => f.debug_tuple("Failed").field(&why.to_string()).finish(),
         }
@@ -402,6 +416,7 @@ impl Closing<'_> {
             Self::Ended {
                 ending: Ending::Finished(crate::act::Outcome::Achieved),
                 actions: 0,
+                ..
             } => Some("nothing was done; the goal already held on the screen the run started on"),
             Self::Ended { .. } | Self::Failed(_) => None,
         }
@@ -489,12 +504,19 @@ impl Attendant {
         for (key, label) in [
             ("ending", "ending : "),
             ("actions", "actions: "),
+            ("keys", "keys   : "),
             ("note", "note   : "),
             ("failed", "failed : "),
         ] {
             match record.get(key) {
                 Some(serde_json::Value::String(text)) => {
                     let _ = writeln!(said, "{label}{text}");
+                }
+                Some(serde_json::Value::Object(count)) if key == "keys" => {
+                    let number = |name| count.get(name).and_then(serde_json::Value::as_u64);
+                    if let (Some(entered), Some(of)) = (number("entered"), number("of")) {
+                        let _ = writeln!(said, "{label}{entered} of {of} entered");
+                    }
                 }
                 Some(other) => {
                     let _ = writeln!(said, "{label}{other}");

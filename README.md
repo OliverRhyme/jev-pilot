@@ -415,7 +415,7 @@ does by watching it:
 | `ask.json` | the run | the question it is waiting on; there only while it waits |
 | `answer.json` | the answerer | the answer, as `answer_run` takes it |
 | `steps.jsonl` | the run | one JSON line per step taken |
-| `ending.json` | the run | written once at the end: `ending`, `actions` and sometimes `note`, or `failed` with the reason a run could not go on |
+| `ending.json` | the run | written once at the end: `ending`, `actions`, `keys` (how many of the keys it was given went in: `entered` and `of`) when it was given any, and sometimes `note`, or `failed` with the reason a run could not go on |
 
 A run starts its desk empty, so nothing an earlier run left there passes for
 its own. These names and shapes are kept as they are: files may be added beside
@@ -461,6 +461,12 @@ chose next, except that a run given a plan (`following`, or `--then`) must first
 have done something, because criteria that held before any of the plan's work
 was done (a star button reading "Star" before a star-then-unstar) say nothing
 about it.
+
+A run given keys to press (`entering_keys`, or `--keys`) is not finished while
+the keypad is waiting for more of them, whatever the criteria or the model say:
+the run counts the keys itself. A keypad that goes away part way through is an
+impasse, put to whoever is there and otherwise the end of the run, and the
+ending says how many keys went in.
 
 **Write one claim per criterion.** Bundling them reads naturally and fails.
 Against a real player screen, `"A full-length video is playing, not a Short and
@@ -862,6 +868,8 @@ error; when a device fails while typing one, what it said is dropped, because
 jev-pilot secret set dbp/ana/bank-password        # the value from stdin, never an argument
 jev-pilot secret generate dbp/ana/pin --digits 6  # a random PIN, shown to nobody
 jev-pilot secret generate dbp/ana/app-password    # a random 20-character password
+jev-pilot secret generate dbp/ana/web-password --length 12 \
+  --min-upper 2 --min-lower 2 --min-digits 2 --min-special 2 --special '-#$%&*+_@!?'
 jev-pilot secret ls dbp/                          # names only
 jev-pilot secret rm dbp/ana/bank-password
 ```
@@ -873,7 +881,11 @@ replace a value already filed unless given `--replace`: it is for a value someon
 must choose and nobody may see, such as the PIN an account asks for at
 activation and then asks for again. A generated password has an upper-case
 letter, a lower-case letter, a digit and a symbol, from characters every
-keyboard and `adb shell input text` can type.
+keyboard and `adb shell input text` can type. Where an app's rules ask for
+more, `--min-upper`, `--min-lower`, `--min-digits` and `--min-special` say how
+many of each it must have, and `--special` names the only symbols it may use
+(`--min-special 0 --special ''` for none). Rules that do not fit in the length
+are refused and nothing is filed.
 
 Items are generic passwords under the service `jev-pilot`, account `<name>`,
 created with the Keychain's default access list, which trusts the program that

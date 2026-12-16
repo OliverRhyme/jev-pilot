@@ -493,6 +493,23 @@ fn text_the_app_refuses_from_the_helper_is_typed_through_the_shell() {
     conversation.finished();
 }
 
+/// The field is cleared once, before the first piece, and never between them.
+#[test]
+fn text_holding_percent_s_reaches_the_field_in_pieces() {
+    let conversation = Conversation::load("text-with-percent-s");
+    let mut phone = attached(&conversation);
+
+    phone
+        .perform(&Command::TypeText {
+            at: AT,
+            text: "ab%scd".into(),
+        })
+        .expect("the shell types it");
+
+    drop(phone);
+    conversation.finished();
+}
+
 /// A helper the device reports as ready that does not answer has been left
 /// unbound by a killed process, and Android does not bind it again on its
 /// own. Rebinding it once is cheaper than a whole run at 2.5s a screen; a

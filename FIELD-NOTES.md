@@ -463,3 +463,16 @@ the package. If it came up after all, its UiAutomation would make the
 `uiautomator dump` the run fell back to answer `Killed`. It is now ended the
 same way as at the end of a run (client, 400ms, force-stop) before the CLI is
 asked. Not yet seen on hardware.
+
+## 2026-12-16 — Android, a run finished with PIN keys still due (0.3.0)
+
+Entering a six-digit PIN from `keys`, with the claim "Never Finished", two runs
+ended as finished on the PIN page itself: one with one digit in, one with three.
+The claim could be read as true of a pad still open, and a claim that holds ends
+the run. A better claim avoids it, but the run was already counting the keys and
+did not ask itself.
+
+While the keypad waits for more keys, neither the claims, the goal's score nor a
+verdict finishes the run now. A keypad that goes away part way through is looked
+for once more and is then an impasse, and the ending carries the count. Checked
+against scripted screens; not yet seen on hardware.

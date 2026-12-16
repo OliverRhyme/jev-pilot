@@ -13,14 +13,46 @@ fn adb() -> Adb {
 /// An unquoted `&` truncates the command and silently types half the text.
 #[test]
 fn text_with_shell_metacharacters_is_quoted_for_the_remote_shell() {
-    let args = adb().type_text_args("Tom & Jerry's").expect("ascii");
+    let typing = adb().type_text_args("Tom & Jerry's").expect("ascii");
 
+    let [args] = typing.as_slice() else {
+        panic!("one invocation: {typing:?}");
+    };
     let typed = args.last().expect("the text argument");
     assert!(
         !typed.contains("& Jerry") || typed.starts_with('\''),
         "the ampersand must not reach the device shell unquoted: {typed}"
     );
     assert_eq!(typed, r"'Tom & Jerry'\''s'");
+}
+
+/// `input text` types `%s` as a space and has no way to write it otherwise, so
+/// a password holding one would go in wrong. The two characters are sent apart.
+#[test]
+fn a_percent_before_an_s_is_typed_as_it_is() {
+    let typed = |text: &str| -> Vec<String> {
+        adb()
+            .type_text_args(text)
+            .expect("ascii")
+            .iter()
+            .map(|args| args[2..].join(" "))
+            .collect()
+    };
+
+    assert_eq!(
+        typed("ab%scd%%s"),
+        [
+            "shell input text 'ab%'",
+            "shell input text 'scd%%'",
+            "shell input text 's'"
+        ]
+    );
+    assert_eq!(
+        typed("100%S %d s%"),
+        ["shell input text '100%S %d s%'"],
+        "nothing else is special"
+    );
+    assert_eq!(typed(""), ["shell input text ''"]);
 }
 
 /// `input text` goes through the current IME's key-character map, which maps

@@ -7,7 +7,8 @@ use jev_pilot::pilot::{Ending, Impasse, Judge, Pilot, Resolution, StepReport, Wr
 use jev_pilot::platform::Android;
 use jev_pilot::platform::Platform;
 use jev_pilot::secret::{
-    self, MemoryStore, Name, Providers, Resolve, Resolver, SecretValue, Shape, Store, Typed,
+    self, GenerateError, MemoryStore, Name, Providers, Resolve, Resolver, Rules, SecretValue,
+    Shape, Store, Symbols, Typed,
 };
 use jev_pilot::snapshot::{Bounds, Element, Snapshot};
 use jev_pilot::step::{StepAnswers, StepQuestions};
@@ -766,12 +767,113 @@ fn a_generated_password_has_every_kind_of_character() {
     }
 }
 
+/// An app's rules may ask for two of each kind, from symbols of its own.
+#[test]
+fn a_generated_password_meets_the_rules_it_is_given() {
+    let rules = Rules {
+        length: 12,
+        upper: 2,
+        lower: 2,
+        digits: 2,
+        special: 2,
+        symbols: Symbols::new("-#$%&*+_@!?").expect("symbols"),
+    };
+    for _ in 0..200 {
+        let password = secret::generate(Shape::Ruled(rules)).expect("generated");
+        let value = password.expose();
+        let count = |kind: fn(char) -> bool| value.chars().filter(|c| kind(*c)).count();
+        assert_eq!(value.chars().count(), 12);
+        assert!(count(|c| c.is_ascii_uppercase()) >= 2);
+        assert!(count(|c| c.is_ascii_lowercase()) >= 2);
+        assert!(count(|c| c.is_ascii_digit()) >= 2);
+        assert!(count(|c| "-#$%&*+_@!?".contains(c)) >= 2);
+        assert!(
+            value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-#$%&*+_@!?".contains(c)),
+            "a symbol the app does not take"
+        );
+    }
+}
+
 #[test]
 fn a_generated_value_too_short_or_too_long_is_refused() {
     assert!(secret::generate(Shape::Digits(3)).is_err());
     assert!(secret::generate(Shape::Digits(13)).is_err());
     assert!(secret::generate(Shape::Length(7)).is_err());
     assert!(secret::generate(Shape::Length(129)).is_err());
+}
+
+/// Rules nothing can meet are refused, saying why, before anything is filed.
+#[test]
+fn rules_no_password_can_meet_are_refused() {
+    let crowded = Rules {
+        length: 8,
+        upper: 3,
+        lower: 3,
+        digits: 2,
+        special: 1,
+        ..Rules::default()
+    };
+    let error = secret::generate(Shape::Ruled(crowded)).expect_err("9 do not fit in 8");
+    assert_eq!(
+        error,
+        GenerateError::Crowded {
+            required: 9,
+            length: 8
+        }
+    );
+    assert!(error.to_string().contains('9'), "{error}");
+
+    let endless = Rules {
+        upper: usize::MAX,
+        lower: usize::MAX,
+        ..Rules::default()
+    };
+    assert!(secret::generate(Shape::Ruled(endless)).is_err());
+
+    let short = Rules {
+        length: 7,
+        ..Rules::default()
+    };
+    assert!(secret::generate(Shape::Ruled(short)).is_err());
+
+    let none_to_pick = Rules {
+        special: 1,
+        symbols: Symbols::new("").expect("no symbols"),
+        ..Rules::default()
+    };
+    assert_eq!(
+        secret::generate(Shape::Ruled(none_to_pick)).expect_err("no symbols to pick"),
+        GenerateError::NoSymbols
+    );
+}
+
+/// Some apps take no symbols at all.
+#[test]
+fn a_password_may_be_told_to_have_no_symbols() {
+    let rules = Rules {
+        special: 0,
+        symbols: Symbols::new("").expect("no symbols"),
+        ..Rules::default()
+    };
+    for _ in 0..50 {
+        let password = secret::generate(Shape::Ruled(rules)).expect("generated");
+        assert!(
+            password.expose().chars().all(|c| c.is_ascii_alphanumeric()),
+            "a symbol"
+        );
+    }
+}
+
+/// A letter given as a symbol would be counted as one, and a space or a
+/// character outside ASCII cannot be relied on to be typed.
+#[test]
+fn only_typable_symbols_are_symbols() {
+    for bad in ["a", "#7", "# !", "£", "\t"] {
+        assert!(Symbols::new(bad).is_none(), "{bad:?}");
+    }
+    assert_eq!(Symbols::new("#!#"), Symbols::new("!#"), "each counts once");
 }
 
 // ---------------------------------------------------------------- Android one-time codes

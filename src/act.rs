@@ -623,6 +623,13 @@ pub enum Indecision {
     /// The screen is warning the user off, and going on past it is a person's
     /// decision, however sure the model is.
     Warned,
+    /// The keypad went away before every key the run was given was in.
+    KeysUnfinished {
+        /// How many keys were in.
+        entered: usize,
+        /// How many there are.
+        of: usize,
+    },
     /// A secret was to be typed into a field the screen does not mark as a
     /// password, PIN or one-time-code field. A password once landed in a
     /// "First name" field; a secret goes only where the screen says one goes.
@@ -649,6 +656,10 @@ impl fmt::Display for Indecision {
                 "{repeated} actions in a row left the screen exactly as it was"
             ),
             Self::NoTarget => write!(f, "the operation needs a target and none was chosen"),
+            Self::KeysUnfinished { entered, of } => write!(
+                f,
+                "the keypad went away with {entered} of {of} keys entered"
+            ),
             Self::Covered => write!(f, "the row chosen is covered by what is drawn over it"),
             Self::NotASecretField { reference, field } => write!(
                 f,

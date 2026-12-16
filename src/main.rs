@@ -461,10 +461,14 @@ where
     let closing = Closing::Ended {
         ending: &ending,
         actions: pilot.actions_taken(),
+        keys: pilot.keys_entered(),
     };
     // Printed as well as recorded: a person at the terminal reads the ending
     // here, and the desk keeps it for whatever is answering from outside.
     println!("\nending : {ending:?}");
+    if let Some(keys) = pilot.keys_entered() {
+        println!("keys   : {} of {} entered", keys.entered, keys.of);
+    }
     if let Some(note) = closing.note() {
         println!("note   : {note}");
     }
