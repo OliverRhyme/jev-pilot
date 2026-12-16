@@ -527,3 +527,7 @@ It tapped each field before typing into it, which the typing does anyway.
 
 XCTest reports no changes to a screen, so `quiet` on iOS is how long every
 reading of it has been the same, not how long since an event.
+
+Found by CI on a Mac, and not about iOS: the desk wrote `ask.json` in place, so
+whoever watched the folder could read it empty in the moment before its words
+were there. Every file on the desk is now put there whole.

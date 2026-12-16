@@ -124,7 +124,7 @@ jobs:
           grep 'quiet   : [0-9]' observed.txt
       - name: What the runner said
         if: failure()
-        run: cat ~/Library/Caches/jev-pilot/ios/*.log
+        run: tail -n +1 ~/Library/Caches/jev-pilot/ios/*.log || true
 
   # The Chrome extension is plain ES modules tested with Node's own runner, no
   # packages; it replays the same recorded conversations the Rust tests do.

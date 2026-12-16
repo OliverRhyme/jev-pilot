@@ -248,6 +248,7 @@ fn a_code_is_known_spaced_out_or_by_its_identifier_alone() {
         r#"placeholderValue="6-digit code" value="482 913""#,
         r#"placeholderValue="Security code" value="482-913""#,
         r#"identifier="otp_code" value="482913""#,
+        r#"label="Verification code" identifier="field_0" value="482913""#,
     ] {
         let screen = Ios
             .parse_hierarchy(&format!(
@@ -405,4 +406,48 @@ fn a_sheet_over_a_tab_bar_keeps_its_buttons() {
         .expect("it parses");
 
     assert_eq!(rows(&screen), ["Cancel"]);
+}
+
+/// The only box on a screen that asks for a code is the code's, whatever the
+/// app calls it for its own tests, unless that says it is another kind.
+#[test]
+fn the_only_box_on_a_code_screen_is_the_codes() {
+    let protected = |identifier: &str| {
+        let screen = Ios
+            .parse_hierarchy(&format!(
+                r#"<XCUIElementTypeApplication x="0" y="0" width="393" height="852">
+                     <XCUIElementTypeStaticText label="Enter the code we sent you"
+                         x="0" y="50" width="393" height="20"/>
+                     <XCUIElementTypeTextField {identifier} value="482913"
+                         x="0" y="100" width="393" height="40"/>
+                   </XCUIElementTypeApplication>"#
+            ))
+            .expect("it parses");
+        let (row, _) = screen.refs().next().expect("the field");
+        screen.is_protected(row).expect("fresh")
+    };
+
+    assert!(protected(""));
+    assert!(protected(r#"identifier="field_0""#));
+    assert!(!protected(r#"identifier="promo_input""#));
+}
+
+/// SwiftUI disables the button and not the cell around it.
+#[test]
+fn a_cell_around_a_disabled_button_is_not_offered() {
+    let screen = Ios
+        .parse_hierarchy(
+            r#"
+<XCUIElementTypeApplication x="0" y="0" width="393" height="852">
+  <XCUIElementTypeCell x="0" y="100" width="393" height="44">
+    <XCUIElementTypeButton label="Submit" enabled="false" x="16" y="104" width="361" height="36">
+      <XCUIElementTypeStaticText label="Submit" x="16" y="110" width="60" height="20"/>
+    </XCUIElementTypeButton>
+  </XCUIElementTypeCell>
+</XCUIElementTypeApplication>"#,
+        )
+        .expect("it parses");
+
+    assert_eq!(rows(&screen), Vec::<String>::new());
+    assert_eq!(screen.unavailable().collect::<Vec<_>>(), ["Submit"]);
 }

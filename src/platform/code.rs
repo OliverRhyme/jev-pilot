@@ -27,6 +27,13 @@ pub(super) fn asks_for_a_code(said: &str) -> bool {
     ONE_TIME_CODE.iter().any(|word| said.contains(word))
 }
 
+/// Whether a field's name says it is for some other kind of code.
+#[cfg(feature = "ios")]
+pub(super) fn names_another_code(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    NOT_A_ONE_TIME_CODE.iter().any(|word| name.contains(word))
+}
+
 /// Whether a field called this is a box for a one-time code, and not for a
 /// promo or a postal one.
 pub(super) fn names_a_code(name: &str) -> bool {

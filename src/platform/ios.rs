@@ -6,7 +6,7 @@
 //! keyboard as a row, and said nothing of what the screen says or refuses.
 //! A physical iPhone has not been read yet.
 
-use super::code::{asks_for_a_code, names_a_code};
+use super::code::{asks_for_a_code, names_a_code, names_another_code};
 use super::{HierarchyError, Platform};
 use crate::act::Operation;
 use crate::snapshot::{Bounds, Element, Snapshot};
@@ -386,7 +386,9 @@ fn described(
         let is_code = !is_password
             && holds.is_none_or(could_be_a_code)
             && match (name, attribute(node, "identifier")) {
-                (None, None) => lone_code_box,
+                // An identifier is for the app's own tests, and rarely says
+                // what the box is for.
+                (None, identifier) if lone_code_box => !identifier.is_some_and(names_another_code),
                 (name, identifier) => names_a_code(&format!(
                     "{} {}",
                     name.unwrap_or_default(),
@@ -472,7 +474,7 @@ fn says_what_it_holds(node: &roxmltree::Node) -> bool {
             let mut says = Vec::new();
             collect_texts(node, &mut says, true);
             node.descendants().skip(1).any(|inner| {
-                is_actionable(&inner)
+                kind_of(&inner).is_some_and(|kind| HITTABLE.contains(&kind))
                     && (says.is_empty()
                         || attribute(&inner, "label")
                             .is_some_and(|label| says.iter().all(|said| &**said == label)))
@@ -556,7 +558,8 @@ fn own_texts(node: &roxmltree::Node) -> Vec<Box<str>> {
 }
 
 fn collect_texts(node: &roxmltree::Node, out: &mut Vec<Box<str>>, is_root: bool) {
-    if !is_root && (is_actionable(node) || kind_of(node) == Some("Image")) {
+    // A control that is switched off still says its words for itself.
+    if !is_root && kind_of(node).is_some_and(|kind| kind == "Image" || HITTABLE.contains(&kind)) {
         return;
     }
     if let Some(label) = label_of(node) {

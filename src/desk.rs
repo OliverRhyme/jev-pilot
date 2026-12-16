@@ -121,7 +121,7 @@ impl Desk {
         let ask = self.dir.join(ASK);
         let answer = self.dir.join(ANSWER);
         let _ = std::fs::remove_file(&answer);
-        std::fs::write(&ask, serde_json::to_string_pretty(question)?)?;
+        put(&ask, &serde_json::to_string_pretty(question)?)?;
 
         print!("{prompt}");
         std::io::stdout().flush()?;
@@ -362,8 +362,18 @@ impl Desk {
             }
             Closing::Failed(why) => serde_json::json!({ "failed": why.to_string() }),
         };
-        let _ = std::fs::write(self.dir.join(ENDING), record.to_string());
+        let _ = put(&self.dir.join(ENDING), &record.to_string());
     }
+}
+
+/// Put a file on a desk, whole from the moment it is there.
+///
+/// Both ends watch the folder and read a file as soon as they see it. One
+/// written in place is there, and empty, before its words are.
+fn put(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    let written = path.with_extension("json.part");
+    std::fs::write(&written, contents)?;
+    std::fs::rename(&written, path)
 }
 
 /// How a run left its desk.
@@ -491,7 +501,7 @@ impl Attendant {
         // Read before the answer is written: this is the question being
         // answered, and must not be handed back as a new one.
         let question = std::fs::read_to_string(self.dir.join(ASK)).ok();
-        std::fs::write(self.dir.join(ANSWER), answer.to_string())?;
+        put(&self.dir.join(ANSWER), &answer.to_string())?;
         nudge();
         Ok(Answered { question })
     }

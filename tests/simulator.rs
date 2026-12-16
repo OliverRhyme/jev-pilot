@@ -45,6 +45,7 @@ struct Script {
     /// A program whose line contains this fails.
     fails: RefCell<Option<&'static str>>,
     no_log_files: Cell<bool>,
+    deleted: Cell<bool>,
     /// How many times looking for the log files fails before it works.
     stumbles: Cell<u32>,
     /// Xcode ends at once instead of starting the runner.
@@ -96,16 +97,22 @@ impl Mac for Scripted {
         }
         if line.contains("-delete") && self.0.stumbles.get() > 0 {
             self.0.stumbles.set(self.0.stumbles.get() - 1);
-            return Err(SimulatorError::Program {
-                program: program.into(),
-                said: "No such file or directory".into(),
-            });
+            // Files went from under find, which fails for that alone.
+            assert!(
+                line.ends_with("; true") || line.contains("; true "),
+                "{line}"
+            );
+            return Ok(String::new());
         }
         Ok(match () {
             () if line.contains("list devices") => BOOTED.to_owned(),
             () if line.contains("listapps") => APPS.to_owned(),
             () if line.contains("-version") => "Xcode 27.3\nBuild version 27C47\n".to_owned(),
-            () if program == "find" && !self.0.no_log_files.get() => {
+            // What is deleted is printed once, so it must not be lost.
+            () if line.contains("-delete")
+                && !self.0.no_log_files.get()
+                && !self.0.deleted.replace(true) =>
+            {
                 "/r/StandardOutputAndStandardError.txt\n/r/Session-JevPilotRunner.log\n".to_owned()
             }
             () => String::new(),
@@ -114,6 +121,7 @@ impl Mac for Scripted {
 
     fn start(&self, args: &[&str], env: &[(&str, &str)]) -> Result<(), SimulatorError> {
         self.0.did.borrow_mut().push(format!("start {}", args[0]));
+        self.0.deleted.set(false);
         if self.0.stillborn.get() {
             self.0.files.borrow_mut().insert(
                 PathBuf::from(args[3]),
@@ -299,7 +307,9 @@ fn a_runner_that_does_not_answer_is_ended_with_its_xcodebuild() {
 
     let did = mac.did();
     let ended = position(&did, "pkill");
-    assert!(did[ended].contains("test-without-building"), "{did:#?}");
+    assert!(did[ended].contains("jev-pilot-runner"), "{did:#?}");
+    assert!(did[ended].contains(ID), "{did:#?}");
+    let ended = position(&did, "test-without-building");
     assert!(did[ended].contains(&format!("id={ID}")), "{did:#?}");
     assert!(ended < position(&did, "start"), "{did:#?}");
 }

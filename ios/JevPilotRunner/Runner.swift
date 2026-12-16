@@ -337,7 +337,11 @@ final class Runner: XCTestCase {
     private func type(_ action: [String: Any], _ at: XCUICoordinate) -> String? {
         guard let text = action["text"] as? String else { return "nothing to type" }
         let owner = typingInto()
-        let held = field(at: at.screenPoint, in: owner)
+        // The page may have moved since it was read. Typed with no field here,
+        // the words would go to whichever was chosen before.
+        guard let held = field(at: at.screenPoint, in: owner) else {
+            return "there is no field there any more"
+        }
         at.tap()
         // Typed after a tap that failed, a password would go to whichever
         // field was chosen before, and that one may show it.
@@ -361,18 +365,19 @@ final class Runner: XCTestCase {
         return alertIsUp ? springboard : app(front)
     }
 
-    /// Whether the field at a point holds something.
-    private func field(at point: CGPoint, in owner: XCUIApplication) -> Bool {
+    /// Whether the field at a point holds something, or nothing when there is
+    /// no field there.
+    private func field(at point: CGPoint, in owner: XCUIApplication) -> Bool? {
         let fields: Set<XCUIElement.ElementType> = [
             .textField, .secureTextField, .searchField, .textView,
         ]
-        func held(_ element: XCUIElementSnapshot) -> Bool {
+        func held(_ element: XCUIElementSnapshot) -> Bool? {
             if fields.contains(element.elementType), element.frame.contains(point) {
                 let value = element.value as? String ?? ""
                 return !value.isEmpty && value != element.placeholderValue
             }
-            return element.children.contains(where: held)
+            return element.children.lazy.compactMap(held).first
         }
-        return (try? owner.snapshot()).map(held) ?? false
+        return (try? owner.snapshot()).flatMap(held)
     }
 }

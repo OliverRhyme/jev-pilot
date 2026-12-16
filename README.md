@@ -485,7 +485,7 @@ hierarchy, a page read), and the device names its platform to the run.
 | | Hierarchy | System gestures | Status |
 |---|---|---|---|
 | Android | UIAutomator dump | Back, Home, App switcher | Drives a physical Pixel 8 Pro end to end |
-| iOS Simulator | XCUITest | Home, App switcher | Signs in to an app end to end on an iPhone 16 Simulator (iOS 18.6, Xcode 27.3) — see below |
+| iOS Simulator | XCUITest | Home, App switcher | Signs in to an app end to end on an iPhone 16 Simulator (iOS 18.6, Xcode 27.3); CI reads a screen with the Xcode GitHub's Macs have — see below |
 | Physical iPhone | — | — | **Not supported yet** — see below |
 | Browser | Accessibility tree + layout, over the DevTools Protocol | Back | Reads and acts on Chrome for Testing 157 in fresh mode, and on an everyday Chrome in attach mode, where a click on Allow for every connection led to the extension; extension mode is tested against recorded conversations and awaits its first runs |
 

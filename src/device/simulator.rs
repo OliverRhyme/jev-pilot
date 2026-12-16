@@ -55,7 +55,7 @@ const HOME_SCREEN: &str = "com.apple.springboard";
 /// by making a file beside the result, and waits to be ended. Nothing Xcode
 /// prints is kept for the same reason, but what it says when it cannot start,
 /// which goes to `$4`.
-const RUN: &str = "xcodebuild test-without-building \
+const RUN: &str = "umask 077; mkdir -p \"$3\"; xcodebuild test-without-building \
     -project \"$1/JevPilotRunner.xcodeproj\" -scheme JevPilotRunner \
     -destination \"id=$2\" -derivedDataPath \"$1/build\" -resultBundlePath \"$3/run.xcresult\" \
     >/dev/null 2>\"$4\" & xcode=$!
@@ -569,6 +569,7 @@ fn reach<M: Mac>(mac: &M, id: &str) -> Result<Session, SimulatorError> {
         old.quit(mac, id);
     }
     end(mac, &folder, id);
+    sweep(mac, &folder, id, "f");
 
     let built = build(mac, &folder, id)?;
     // Off for the life of the Simulator, for this one kind of message.
@@ -591,13 +592,24 @@ fn reach<M: Mac>(mac: &M, id: &str) -> Result<Session, SimulatorError> {
     Ok(session)
 }
 
-/// End whatever runner is on this Simulator, and the Xcode that started it,
-/// which would otherwise go on waiting for it, and remove what they left. There
-/// may be none. Xcode is given no chance to write its result.
+/// End whatever runner is on this Simulator, with the script and the Xcode
+/// that started it, and remove the results they left. There may be none. The
+/// script goes first, so that it does not clean up after another one, and
+/// Xcode is given no chance to write its result.
 fn end<M: Mac>(mac: &M, folder: &Path, id: &str) {
-    let xcode = format!("test-without-building .*JevPilotRunner.* id={id}");
-    let _ = mac.run("pkill", &["-KILL", "-f", &xcode]);
+    for ours in [
+        format!("jev-pilot-runner .* {id} "),
+        format!("test-without-building .*JevPilotRunner.* id={id}"),
+    ] {
+        let _ = mac.run("pkill", &["-KILL", "-f", &ours]);
+    }
     let _ = mac.run("xcrun", &["simctl", "terminate", id, RUNNER_APP]);
+    sweep(mac, folder, id, "d");
+}
+
+/// Remove what starts on this Simulator left: the results (`d`), or the files
+/// with what Xcode said (`f`), which are worth reading until the next start.
+fn sweep<M: Mac>(mac: &M, folder: &Path, id: &str, kind: &str) {
     let left = format!("results-{id}-*");
     let _ = mac.run(
         "find",
@@ -605,6 +617,8 @@ fn end<M: Mac>(mac: &M, folder: &Path, id: &str) {
             &folder.to_string_lossy(),
             "-maxdepth",
             "1",
+            "-type",
+            kind,
             "-name",
             &left,
             "-exec",
@@ -728,26 +742,17 @@ fn shut_log_files<M: Mac>(mac: &M, results: &Path) -> Result<(), SimulatorError>
     let (mut printed, mut kept) = (false, false);
     for _ in 0..40 {
         // Xcode moves files about while the test starts, and find fails when
-        // one goes from under it.
-        let gone = mac
-            .run(
-                "find",
-                &[
-                    &results.to_string_lossy(),
-                    "-type",
-                    "f",
-                    "(",
-                    "-name",
-                    "StandardOutput*",
-                    "-o",
-                    "-name",
-                    "Session-*",
-                    ")",
-                    "-print",
-                    "-delete",
-                ],
-            )
-            .unwrap_or_default();
+        // one goes from under it, having deleted others by then.
+        let gone = mac.run(
+            "sh",
+            &[
+                "-c",
+                "find \"$1\" -type f \\( -name 'StandardOutput*' -o -name 'Session-*' \\) \
+                 -print -delete; true",
+                "sh",
+                &results.to_string_lossy(),
+            ],
+        )?;
         printed |= gone.contains("StandardOutput");
         kept |= gone.contains("Session-");
         if printed && kept {
