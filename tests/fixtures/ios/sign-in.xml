@@ -1,0 +1,20 @@
+<XCUIElementTypeApplication bundle-id="dev.jevpilot.signin" label="SignIn" x="0" y="0" width="393" height="852">
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+    <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+     <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+      <XCUIElementTypeStaticText label="Sign in to Demo" x="101.7" y="330" width="189.7" height="33.7"/>
+      <XCUIElementTypeTextField placeholderValue="Email" x="16" y="379.7" width="361" height="34"/>
+      <XCUIElementTypeSecureTextField placeholderValue="Password" x="16" y="429.7" width="361" height="34"/>
+      <XCUIElementTypeSwitch label="Remember me" value="0" x="16" y="479.7" width="361" height="31">
+       <XCUIElementTypeStaticText label="Remember me" x="16" y="485" width="111.3" height="20.3"/>
+       <XCUIElementTypeSwitch value="0" x="328" y="479.7" width="51" height="31"/>
+      </XCUIElementTypeSwitch>
+      <XCUIElementTypeButton label="Sign in" enabled="false" x="171" y="526.7" width="51.3" height="20.3"/>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+   </XCUIElementTypeOther>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

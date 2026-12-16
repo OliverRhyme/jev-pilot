@@ -731,6 +731,36 @@ fn a_question_half_written_is_not_handed_out() {
 
 /// A run that has ended is over as its desk shows it, with how it went, and
 /// its steps are still there to read.
+/// Whoever watches the folder reads a file the moment it is there, so it has
+/// to be there whole.
+#[test]
+fn a_file_on_the_desk_is_never_seen_half_written() {
+    let dir = std::env::temp_dir().join(format!("jev-pilot-test-whole-{}", std::process::id()));
+    let attendant = jev_pilot::desk::Attendant::fresh(dir.clone()).expect("a desk");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let answer = serde_json::json!({ "operation": "type_text", "text": "a".repeat(200_000) });
+
+    let torn = std::thread::scope(|scope| {
+        let watching = scope.spawn(|| {
+            let mut torn = 0;
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok(raw) = std::fs::read_to_string(dir.join("answer.json")) {
+                    torn += usize::from(serde_json::from_str::<serde_json::Value>(&raw).is_err());
+                }
+            }
+            torn
+        });
+        for _ in 0..200 {
+            attendant.answer(&answer, || {}).expect("written");
+        }
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        watching.join().expect("it watched")
+    });
+
+    assert_eq!(torn, 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_ended_run_is_over_with_its_ending_and_its_steps() {
     use jev_pilot::desk::{Attendant, Closing, DeskState};

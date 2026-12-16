@@ -3,6 +3,7 @@
 //! Verified against a dump taken from a physical Pixel 8 Pro; see
 //! `tests/fixtures/settings.xml`.
 
+use super::code::{asks_for_a_code, names_a_code};
 use super::{HierarchyError, Platform};
 use crate::act::Operation;
 use crate::snapshot::{Bounds, Element, Snapshot};
@@ -235,26 +236,6 @@ fn is_editable(node: &roxmltree::Node) -> bool {
 /// A field showing its hint contains nothing, so this is deliberately not part
 /// of [`label_of`]: treating a hint as content would tell a run that a form was
 /// already filled.
-/// Names that make a field a box for a one-time code.
-const ONE_TIME_CODE: [&str; 11] = [
-    "otp",
-    "one-time",
-    "one time",
-    "verification",
-    "code we sent",
-    "enter the code",
-    "sms code",
-    "confirmation code",
-    "security code",
-    "digit code",
-    "code sent",
-];
-
-/// Names that say a field is for some other kind of code.
-const NOT_A_ONE_TIME_CODE: [&str; 9] = [
-    "promo", "referral", "voucher", "coupon", "discount", "postal", "zip", "country", "area",
-];
-
 /// Whether the screen around a field speaks of a one-time code, for a box that
 /// names nothing itself: the words are a sibling or a notice, not on the node.
 fn screen_asks_for_a_code(document: &roxmltree::Document) -> bool {
@@ -262,10 +243,7 @@ fn screen_asks_for_a_code(document: &roxmltree::Document) -> bool {
         [node.attribute("text"), node.attribute("content-desc")]
             .into_iter()
             .flatten()
-            .any(|said| {
-                let said = said.to_ascii_lowercase();
-                ONE_TIME_CODE.iter().any(|word| said.contains(word))
-            })
+            .any(asks_for_a_code)
     })
 }
 
@@ -299,12 +277,8 @@ fn looks_like_one_time_code(
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
-    .join(" ")
-    .to_ascii_lowercase();
-    if NOT_A_ONE_TIME_CODE.iter().any(|word| named.contains(word)) {
-        return false;
-    }
-    ONE_TIME_CODE.iter().any(|word| named.contains(word))
+    .join(" ");
+    names_a_code(&named)
 }
 
 fn hint_of(node: &roxmltree::Node) -> Option<Box<str>> {

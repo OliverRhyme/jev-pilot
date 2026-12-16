@@ -1,0 +1,232 @@
+<XCUIElementTypeApplication bundle-id="com.apple.Preferences" label="Settings" x="0" y="0" width="393" height="852">
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+    <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+     <XCUIElementTypeOther x="0" y="59" width="393" height="759">
+      <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+       <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+        <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+         <XCUIElementTypeNavigationBar identifier="Settings" x="0" y="53.7" width="393" height="148">
+          <XCUIElementTypeStaticText label="Settings" x="16" y="101.3" width="133" height="40.7"/>
+          <XCUIElementTypeSearchField label="Search" placeholderValue="Search" x="16" y="150.7" width="361" height="36">
+           <XCUIElementTypeButton label="Dictate" identifier="Dictate" x="351.7" y="157.7" width="17.3" height="22"/>
+           <XCUIElementTypeImage label="Search" identifier="magnifyingglass" x="22" y="159" width="20.3" height="18.7"/>
+           <XCUIElementTypeButton label="Dictate" identifier="Dictate" x="351.7" y="157.7" width="17.3" height="22"/>
+          </XCUIElementTypeSearchField>
+         </XCUIElementTypeNavigationBar>
+         <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+          <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+           <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+            <XCUIElementTypeOther x="0" y="201.7" width="393" height="616.3">
+             <XCUIElementTypeOther x="0" y="201.7" width="393" height="616.3"/>
+             <XCUIElementTypeCollectionView x="0" y="0" width="393" height="852">
+              <XCUIElementTypeOther x="-20" y="-1502.3" width="433" height="1822"/>
+              <XCUIElementTypeCell x="20" y="201.7" width="353" height="100.3">
+               <XCUIElementTypeOther x="20" y="201.7" width="353" height="100.3">
+                <XCUIElementTypeOther x="20" y="201.7" width="353" height="100.3"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="201.7" width="353" height="100.3">
+                <XCUIElementTypeOther x="20" y="201.7" width="353" height="100.3">
+                 <XCUIElementTypeOther x="20" y="201.7" width="353" height="100.3">
+                  <XCUIElementTypeButton label="Apple Account, Sign in to access your iCloud data, the App Store, Apple services, and more." identifier="com.apple.settings.primaryAppleAccount" x="40" y="212.7" width="312.3" height="78.3">
+                   <XCUIElementTypeImage label="apple.id" identifier="apple.id" x="40" y="222" width="60" height="60"/>
+                   <XCUIElementTypeStaticText label="Apple Account" x="108" y="212.7" width="134.7" height="24"/>
+                   <XCUIElementTypeStaticText label="Sign in to access your iCloud data, the App Store, Apple services, and more." x="108" y="239.3" width="213.3" height="51.7"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="245.7" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="-20" y="319.7" width="433" height="387.3"/>
+              <XCUIElementTypeCell x="20" y="337.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="337.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="337.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="337.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="337.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="337.3" width="353" height="44">
+                  <XCUIElementTypeButton label="General" identifier="com.apple.settings.general" x="39.7" y="345" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="345" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="General" x="39.7" y="345" width="103.7" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="353.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeCell x="20" y="381.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="381.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="381.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="381.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="381.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="381.3" width="353" height="44">
+                  <XCUIElementTypeButton label="Accessibility" identifier="com.apple.settings.accessibility" x="39.7" y="389" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="389" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Accessibility" x="39.7" y="389" width="139" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="397.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="381" width="289" height="0.3"/>
+              <XCUIElementTypeCell x="20" y="425.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="425.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="425.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="425.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="425.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="425.3" width="353" height="44">
+                  <XCUIElementTypeButton label="Action Button" identifier="com.apple.settings.actionButton" x="39.7" y="433" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="433" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Action Button" x="39.7" y="433" width="148" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="441.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="425" width="289" height="0.3"/>
+              <XCUIElementTypeCell x="20" y="469.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="469.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="469.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="469.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="469.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="469.3" width="353" height="44">
+                  <XCUIElementTypeButton label="Apple Intelligence &amp; Siri" identifier="com.apple.settings.siri" x="39.7" y="477" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="477" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Apple Intelligence &amp; Siri" x="39.7" y="477" width="224.3" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="485.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="469" width="289" height="0.3"/>
+              <XCUIElementTypeCell x="20" y="513.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="513.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="513.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="513.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="513.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="513.3" width="353" height="44">
+                  <XCUIElementTypeButton label="Camera" identifier="com.apple.settings.camera" x="39.7" y="521" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="521" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Camera" x="39.7" y="521" width="103.7" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="529.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="513" width="289" height="0.3"/>
+              <XCUIElementTypeCell x="20" y="557.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="557.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="557.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="557.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="557.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="557.3" width="353" height="44">
+                  <XCUIElementTypeButton label="Home Screen &amp; App Library" identifier="com.apple.settings.homeScreen" x="39.7" y="565" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="565" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Home Screen &amp; App Library" x="39.7" y="565" width="256" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="573.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="557" width="289" height="0.3"/>
+              <XCUIElementTypeCell x="20" y="601.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="601.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="601.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="601.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="601.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="601.3" width="353" height="44">
+                  <XCUIElementTypeButton label="Search" identifier="com.apple.settings.search" x="39.7" y="609" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="609" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Search" x="39.7" y="609" width="97.7" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="617.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="601" width="289" height="0.3"/>
+              <XCUIElementTypeCell x="20" y="645.3" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="645.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="645.3" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="645.3" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="645.3" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="645.3" width="353" height="44">
+                  <XCUIElementTypeButton label="StandBy" identifier="com.apple.settings.standBy" x="39.7" y="653" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="653" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="StandBy" x="39.7" y="653" width="108.7" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="661.3" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="84" y="645" width="289" height="0.3"/>
+              <XCUIElementTypeOther x="-20" y="707" width="433" height="79.3"/>
+              <XCUIElementTypeCell x="20" y="724.7" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="724.7" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="724.7" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="724.7" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="724.7" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="724.7" width="353" height="44">
+                  <XCUIElementTypeButton label="Screen Time" identifier="com.apple.settings.screenTime" x="39.7" y="732.3" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="732.3" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Screen Time" x="39.7" y="732.3" width="139.7" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="740.7" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther x="-20" y="786.3" width="433" height="79.3"/>
+              <XCUIElementTypeCell x="20" y="804" width="353" height="44">
+               <XCUIElementTypeOther x="20" y="804" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="804" width="353" height="44"/>
+               </XCUIElementTypeOther>
+               <XCUIElementTypeOther x="20" y="804" width="353" height="44">
+                <XCUIElementTypeOther x="20" y="804" width="353" height="44">
+                 <XCUIElementTypeOther x="20" y="804" width="353" height="44">
+                  <XCUIElementTypeButton label="Privacy &amp; Security" identifier="com.apple.settings.privacyAndSecurity" x="39.7" y="811.7" width="312.7" height="29">
+                   <XCUIElementTypeImage x="39.7" y="811.7" width="29" height="29"/>
+                   <XCUIElementTypeStaticText label="Privacy &amp; Security" x="39.7" y="811.7" width="183" height="29"/>
+                   <XCUIElementTypeImage identifier="chevron.forward" x="345.3" y="820" width="7" height="12"/>
+                  </XCUIElementTypeButton>
+                 </XCUIElementTypeOther>
+                </XCUIElementTypeOther>
+               </XCUIElementTypeOther>
+              </XCUIElementTypeCell>
+              <XCUIElementTypeOther label="Vertical scroll bar, 2 pages" value="0%" x="360" y="103" width="30" height="699.7">
+               <XCUIElementTypeOther x="387" y="722.3" width="3" height="77.3"/>
+              </XCUIElementTypeOther>
+              <XCUIElementTypeOther label="Vertical scroll bar, 2 pages" value="0%" x="360" y="103" width="30" height="699.7">
+               <XCUIElementTypeOther x="387" y="722.3" width="3" height="77.3"/>
+              </XCUIElementTypeOther>
+             </XCUIElementTypeCollectionView>
+             <XCUIElementTypeOther x="196.5" y="509.8" width="0" height="0"/>
+            </XCUIElementTypeOther>
+           </XCUIElementTypeOther>
+          </XCUIElementTypeOther>
+         </XCUIElementTypeOther>
+        </XCUIElementTypeOther>
+       </XCUIElementTypeOther>
+      </XCUIElementTypeOther>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+   </XCUIElementTypeOther>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

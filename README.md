@@ -118,7 +118,7 @@ The programs do not read a `.env` file themselves.
 ### 4. Check the device
 
 ```console
-$ jev-pilot devices           # the serials adb can see
+$ jev-pilot devices           # what adb can see, and running iOS Simulators
 $ jev-pilot helper            # whether the on-device helper is installed and on
 $ jev-pilot helper install    # install it and switch its accessibility service on
 $ jev-pilot observe           # what the next step would be offered, changing nothing
@@ -485,17 +485,44 @@ hierarchy, a page read), and the device names its platform to the run.
 | | Hierarchy | System gestures | Status |
 |---|---|---|---|
 | Android | UIAutomator dump | Back, Home, App switcher | Drives a physical Pixel 8 Pro end to end |
-| iOS | XCUITest | Home, App switcher | **Unverified against hardware** — see below |
+| iOS Simulator | XCUITest | Home, App switcher | Signs in to an app end to end on an iPhone 16 Simulator (iOS 18.6, Xcode 27.3); CI reads a screen with the Xcode GitHub's Macs have — see below |
+| Physical iPhone | — | — | **Not supported yet** — see below |
 | Browser | Accessibility tree + layout, over the DevTools Protocol | Back | Reads and acts on Chrome for Testing 157 in fresh mode, and on an everyday Chrome in attach mode, where a click on Allow for every connection led to the extension; extension mode is tested against recorded conversations and awaits its first runs |
 
-### iOS caveat
+### An iOS Simulator
 
-The Android reader was built from a dump taken off a real handset, and doing so
-immediately exposed a structural assumption that was wrong: Settings rows are
-clickable containers with no text of their own, so labelling the leaf text
-yields elements that read well and cannot be tapped. The iOS reader has had no
-such contact with reality. Treat it as a starting point to correct against a
-real hierarchy dump, not as a finished counterpart.
+Start a Simulator, and it is one more device:
+
+```sh
+jev-pilot devices                # 88D6B6ED-…  iOS Simulator (iPhone 16)
+jev-pilot observe
+jev-pilot --app com.example.bank "Sign in"
+```
+
+It needs a Mac with Xcode, and jev-pilot must run on that Mac. `--app` takes the
+app's bundle id. With an Android device attached as well, name the one you mean
+with `--device`.
+
+Apple lets only a UI test read another app's screen or touch it, so jev-pilot
+has a small one of its own. Its source is in `ios/` and is embedded in the
+binary. The first use builds it with your Xcode, which takes about ten seconds,
+and installs it on the Simulator as an app called JevPilotRunner. After that it
+takes about six seconds to start, and a screen about 100ms to read. It stays up
+between commands and goes after ten minutes with nothing asked of it. It
+answers on loopback only, and only to a token made for each start. What it
+keeps is in `~/Library/Caches/jev-pilot/ios`, which can be deleted at any time.
+
+XCTest keeps its own record of every word a test types, in plain text: in the
+Simulator's log, and in files on the Mac. Passwords are typed the same way as
+anything else, so jev-pilot turns that one log off on the Simulator it drives
+(`com.apple.dt.xctest`), deletes the files as soon as the runner is up, and
+ends Xcode before it can write the test's result. If it cannot do the first two, it does
+not drive the Simulator. A one-time-code field is told by its name, because iOS
+does not mark one, and the code in it is never shown.
+
+**A physical iPhone is not supported yet.** Its id is refused with those words.
+It would take the same runner signed with your own Apple developer identity,
+and a tunnel to the phone.
 
 ## A web browser
 
@@ -948,10 +975,10 @@ client you already have; `Judge` is the seam, and the loop is tested against a
 scripted one rather than against a model.
 
 **iOS cannot be driven this way.** There is no `adb` equivalent: `simctl` cannot
-tap or read a hierarchy, and `idb`'s UI commands are simulator-only. Anything
-that reads the accessibility tree or injects touches on a physical device must
-link `XCTest.framework` and run as a code-signed test bundle. That is Apple's
-model, not a WebDriverAgent tax — writing our own runner would not avoid it.
+tap or read a hierarchy. Anything that reads the accessibility tree or injects
+touches must link `XCTest.framework` and run as a test bundle, and on a physical
+device a code-signed one. That is Apple's model, not a WebDriverAgent tax, so
+the Simulator's runner is this crate's own (`ios/`), built by your Xcode.
 
 ## Status
 
@@ -990,7 +1017,10 @@ action; a handful of runs is not that.
 **A `Done` verdict is taken at face value.** Browser Use's Jev agent verifies
 its own `DONE` independently, and that is the right shape. Not done here.
 
-The iOS device layer is not implemented at all — see below.
+The iOS Simulator loop has signed in to a small test app end to end with Jev
+deciding: 8 steps in 16 seconds, no questions asked, with the password and the
+one-time code typed from secrets. It has not been tried on a large app. A
+physical iPhone is not supported yet.
 
 ## Scope
 

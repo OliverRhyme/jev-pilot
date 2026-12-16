@@ -1,4 +1,5 @@
-//! `jev-pilot`: drive an Android device, or a web browser, toward a goal.
+//! `jev-pilot`: drive an Android device, an iOS Simulator or a web browser toward
+//! a goal.
 //!
 //! ```sh
 //! jev-pilot "Turn Wi-Fi on"
@@ -29,7 +30,9 @@ use jev_pilot::{
     desk::{Closing, Desk},
     device::Device as _,
     device::adb::{Adb, AdbDevice},
+    device::attached::{Attached, choose},
     device::helper::BUNDLED,
+    device::simulator::{SimulatorDevice, ThisMac, booted},
     pilot::{Impasse, Pilot, Writing},
     platform::Platform,
     snapshot::Snapshot,
@@ -192,44 +195,79 @@ fn run() -> Result<(), Box<dyn core::error::Error>> {
 }
 
 /// The attached devices, as adb reports them.
-fn attached() -> Result<Vec<String>, Box<dyn core::error::Error>> {
+fn attached() -> Result<Vec<Attached>, Box<dyn core::error::Error>> {
     let output = std::process::Command::new("adb")
         .args(Adb::devices_args())
         .output()
         .map_err(|error| format!("could not run adb: {error}"))?;
-    Ok(Adb::parse_devices(&String::from_utf8_lossy(&output.stdout)))
+    Ok(Adb::parse_devices(&String::from_utf8_lossy(&output.stdout))
+        .into_iter()
+        .map(|serial| Attached::Android {
+            serial: serial.into(),
+        })
+        .collect())
+}
+
+/// The iOS Simulators now running. None anywhere but on a Mac with Xcode.
+fn simulators() -> Vec<Attached> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    booted(&ThisMac)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|simulator| Attached::Simulator {
+            id: simulator.id,
+            name: simulator.name,
+        })
+        .collect()
+}
+
+/// Everything a run could drive. A Mac used only for iOS has no adb, and is
+/// told so only when there is no Simulator either.
+fn drivable() -> Result<Vec<Attached>, Box<dyn core::error::Error>> {
+    let simulators = simulators();
+    let mut devices = match attached() {
+        Err(_) if !simulators.is_empty() => Vec::new(),
+        phones => phones?,
+    };
+    devices.extend(simulators);
+    Ok(devices)
 }
 
 fn list_devices() -> Result<(), Box<dyn core::error::Error>> {
-    let devices = attached()?;
+    let devices = drivable()?;
     if devices.is_empty() {
-        println!("no devices attached and authorised");
-        return Ok(());
+        println!("no devices attached and authorised, and no iOS Simulator running");
     }
-    for serial in devices {
-        println!("{serial}");
+    for device in devices {
+        println!("{device}");
     }
     Ok(())
 }
 
 /// The device to drive.
-///
-/// One attached device needs no naming. Two do: picking one silently would
-/// drive whichever phone happened to enumerate first, which is somebody's.
-fn choose_device(named: Option<&str>) -> Result<String, Box<dyn core::error::Error>> {
-    if let Some(serial) = named {
-        return Ok(serial.to_owned());
+fn choose_device(named: Option<&str>) -> Result<Attached, Box<dyn core::error::Error>> {
+    Ok(match named {
+        Some(id) if cli::is_simulator_id(id) => Attached::Simulator {
+            id: id.into(),
+            name: Box::default(),
+        },
+        Some(serial) => Attached::Android {
+            serial: serial.into(),
+        },
+        None => choose(drivable()?)?,
+    })
+}
+
+/// Reach a Simulator, saying so first: the runner takes a few seconds to
+/// start, and longer the first time, when Xcode builds it.
+fn simulator(id: &str) -> Result<SimulatorDevice, Box<dyn core::error::Error>> {
+    if !cfg!(target_os = "macos") {
+        return Err("an iOS Simulator is driven from the Mac it runs on".into());
     }
-    let mut devices = attached()?;
-    match devices.len() {
-        0 => Err("no devices attached and authorised; check `adb devices`".into()),
-        1 => Ok(devices.remove(0)),
-        _ => Err(format!(
-            "{} devices attached; name one with --device (see `jev-pilot devices`)",
-            devices.len()
-        )
-        .into()),
-    }
+    eprintln!("reaching the iOS runner on {id} (the first time, Xcode builds it)");
+    Ok(SimulatorDevice::open(id)?)
 }
 
 /// Print the catalog the next step would be offered, and act on nothing.
@@ -238,7 +276,19 @@ fn choose_device(named: Option<&str>) -> Result<String, Box<dyn core::error::Err
 /// call: the alternative was provoking a stall or leaving for `uiautomator
 /// dump`, the slow reader the helper exists to replace.
 fn observe(named: Option<&str>) -> Result<(), Box<dyn core::error::Error>> {
-    let mut device = AdbDevice::new(choose_device(named)?).with_helper()?;
+    let serial = match choose_device(named)? {
+        Attached::Simulator { id, .. } => {
+            let mut device = simulator(&id)?;
+            let started = std::time::Instant::now();
+            let screen = device.observe()?;
+            println!("read by : XCUITest runner");
+            print_reading(&screen, started.elapsed(), device.platform());
+            return Ok(());
+        }
+        Attached::Android { serial } => serial,
+        other => return Err(format!("cannot drive {other}").into()),
+    };
+    let mut device = AdbDevice::new(serial).with_helper()?;
     let started = std::time::Instant::now();
     let screen = device.observe()?;
     let read_in = started.elapsed();
@@ -247,14 +297,19 @@ fn observe(named: Option<&str>) -> Result<(), Box<dyn core::error::Error>> {
         None => println!("read by : accessibility helper"),
         Some(why) => println!("read by : uiautomator CLI ({why})"),
     }
+    print_reading(&screen, read_in, device.platform());
+    Ok(())
+}
+
+/// A phone's screen, how long it took to read, and whose it is.
+fn print_reading(screen: &Snapshot, read_in: std::time::Duration, platform: &dyn Platform) {
     println!("took    : {}ms", read_in.as_millis());
     println!(
         "keyboard: {}",
         if screen.keyboard_open() { "up" } else { "down" }
     );
     println!("app     : {}", screen.app().unwrap_or("unknown"));
-    print_screen(&screen, device.platform());
-    Ok(())
+    print_screen(screen, platform);
 }
 
 /// What a screen offers and refuses, and what it says, as `observe` prints it.
@@ -311,7 +366,23 @@ fn print_screen(screen: &Snapshot, platform: &dyn Platform) {
 }
 
 fn manage_helper(named: Option<&str>, install: bool) -> Result<(), Box<dyn core::error::Error>> {
-    let device = AdbDevice::new(choose_device(named)?);
+    // A Simulator running beside the phone does not make it ambiguous: only a
+    // phone has a helper.
+    let chosen = match named {
+        Some(_) => choose_device(named)?,
+        None => match attached()? {
+            none if none.is_empty() => {
+                return Err(
+                    "no Android device attached and authorised; check `adb devices`".into(),
+                );
+            }
+            phones => choose(phones)?,
+        },
+    };
+    let Attached::Android { serial } = chosen else {
+        return Err("the helper is an Android app".into());
+    };
+    let device = AdbDevice::new(serial);
     let provision = device.helper_provision()?;
     println!("device : {}", device.serial());
     println!("bundled: {} v{}", BUNDLED.package, BUNDLED.version_name);
@@ -346,7 +417,17 @@ host generates per run, and it sends nothing anywhere. The source is in
 fn pursue(request: cli::RunRequest) -> Result<(), Box<dyn core::error::Error>> {
     // Read before the device is touched, so a missing key costs nothing.
     let key = ApiKey::from_env()?;
-    let device = AdbDevice::new(choose_device(request.device.as_deref())?).with_helper()?;
+    let serial = match choose_device(request.device.as_deref())? {
+        Attached::Simulator { id, .. } => {
+            let device = simulator(&id)?;
+            println!("device : {id}");
+            println!("screens: XCUITest runner");
+            return drive(device, key, request, &[], |_| {});
+        }
+        Attached::Android { serial } => serial,
+        other => return Err(format!("cannot drive {other}").into()),
+    };
+    let device = AdbDevice::new(serial).with_helper()?;
     println!("device : {}", device.serial());
     match device.reader().why() {
         None => println!("screens: accessibility helper"),

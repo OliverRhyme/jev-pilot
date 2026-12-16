@@ -1,0 +1,20 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		A0 = { isa = PBXProject; buildConfigurationList = A1; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = ( en, Base ); mainGroup = A3; productRefGroup = A4; projectDirPath = ""; projectRoot = ""; targets = ( C0 ); };
+		A1 = { isa = XCConfigurationList; buildConfigurations = ( A2 ); defaultConfigurationName = Debug; };
+		A2 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { ALWAYS_SEARCH_USER_PATHS = NO; CODE_SIGN_IDENTITY = "-"; CODE_SIGN_STYLE = Manual; COMPILER_INDEX_STORE_ENABLE = NO; DEBUG_INFORMATION_FORMAT = dwarf; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 17.0; ONLY_ACTIVE_ARCH = YES; PRODUCT_NAME = "$(TARGET_NAME)"; SDKROOT = iphoneos; SUPPORTED_PLATFORMS = iphonesimulator; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+		A3 = { isa = PBXGroup; children = ( C3, A4 ); sourceTree = "<group>"; };
+		A4 = { isa = PBXGroup; children = ( C4 ); name = Products; sourceTree = "<group>"; };
+		C0 = { isa = PBXNativeTarget; buildConfigurationList = C1; buildPhases = ( C5 ); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = ( C3 ); name = JevPilotRunner; productName = JevPilotRunner; productReference = C4; productType = "com.apple.product-type.bundle.ui-testing"; };
+		C1 = { isa = XCConfigurationList; buildConfigurations = ( C2 ); defaultConfigurationName = Debug; };
+		C2 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = dev.jevpilot.runner; USES_XCTRUNNER = YES; }; };
+		C3 = { isa = PBXFileSystemSynchronizedRootGroup; path = JevPilotRunner; sourceTree = "<group>"; };
+		C4 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = JevPilotRunner.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C5 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+	};
+	rootObject = A0;
+}

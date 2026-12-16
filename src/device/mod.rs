@@ -9,6 +9,7 @@
 #[cfg(feature = "android")]
 #[cfg_attr(docsrs, doc(cfg(feature = "android")))]
 pub mod adb;
+pub mod attached;
 pub mod helper;
 /// What the Android adapter needs from the machine it runs on.
 #[cfg(feature = "android")]
@@ -18,6 +19,14 @@ pub mod host;
 #[cfg(feature = "android")]
 #[cfg_attr(docsrs, doc(cfg(feature = "android")))]
 pub mod link;
+/// One request to a program listening on this machine.
+#[cfg(any(feature = "android", feature = "ios"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "android", feature = "ios"))))]
+pub mod loopback;
+/// Driving an iOS Simulator through a UI test of this crate's own.
+#[cfg(feature = "ios")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ios")))]
+pub mod simulator;
 
 use crate::act::{Act, DialogReply, Direction, Swipe, SystemAct};
 use crate::platform::Platform;

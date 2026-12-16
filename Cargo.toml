@@ -1,6 +1,6 @@
 [package]
 name = "jev-pilot"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.98"
 description = "Drive a mobile UI with TypeSafe Jev as the System One decision provider: code enumerates the valid actions, the model only selects one."
@@ -60,7 +60,7 @@ jev-pilot-os = { path = "jev-pilot-os" }
 default = ["android", "ios", "http", "keychain"]
 # UIAutomator hierarchy parsing and the Android system gestures.
 android = ["dep:roxmltree"]
-# XCUITest hierarchy parsing and the iOS system gestures.
+# XCUITest hierarchy parsing, the iOS system gestures, and driving a Simulator.
 ios = ["dep:roxmltree"]
 # A blocking HTTP transport. Without it the crate builds the request and you
 # send it with whatever client you already have.
