@@ -1,0 +1,186 @@
+<XCUIElementTypeApplication bundle-id="com.apple.springboard" x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7"/>
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7"/>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="135.0" y="12.3" width="123.0" height="34.7"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7"/>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.7" y="12.0" width="123.7" height="35.3"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="124.0" y="10.0" width="145.0" height="49.0"/>
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7">
+<XCUIElementTypeOther x="134.0" y="11.3" width="125.0" height="36.7"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="213.0" y="25.0" width="9.0" height="9.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+<XCUIElementTypeOther x="0.0" y="0.0" width="1179.0" height="2556.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow identifier="SBSwitcherWindow:Main" x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeScrollView x="0.0" y="0.0" width="393.0" height="852.0"/>
+<XCUIElementTypeOther identifier="AppSwitcherContentView" x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="292.3" y="120.0" width="274.3" height="594.7">
+<XCUIElementTypeOther x="292.3" y="120.0" width="274.3" height="594.7">
+<XCUIElementTypeOther x="292.3" y="120.0" width="274.3" height="594.7">
+<XCUIElementTypeOther x="292.3" y="78.1" width="274.5" height="41.9">
+<XCUIElementTypeOther x="324.3" y="86.1" width="25.9" height="25.9">
+<XCUIElementTypeImage x="324.3" y="86.1" width="25.9" height="25.9"/>
+</XCUIElementTypeOther>
+<XCUIElementTypeStaticText label="SignIn" x="358.2" y="90.1" width="44.9" height="17.9"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="17.7" y="128.8" width="266.2" height="577.1">
+<XCUIElementTypeOther x="17.7" y="128.8" width="266.2" height="577.1">
+<XCUIElementTypeOther x="17.7" y="128.8" width="266.2" height="577.1">
+<XCUIElementTypeOther x="17.7" y="88.2" width="266.4" height="40.6">
+<XCUIElementTypeOther x="48.7" y="95.9" width="25.2" height="25.2">
+<XCUIElementTypeImage x="48.7" y="95.9" width="25.2" height="25.2"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther x="86.7" y="124.4" width="270.2" height="585.9">
+<XCUIElementTypeOther x="86.7" y="124.4" width="270.2" height="585.9">
+<XCUIElementTypeOther x="86.7" y="124.4" width="270.2" height="585.9">
+<XCUIElementTypeOther x="86.7" y="83.1" width="270.5" height="41.3">
+<XCUIElementTypeOther x="118.1" y="91.0" width="25.5" height="25.5">
+<XCUIElementTypeImage x="118.1" y="91.0" width="25.5" height="25.5"/>
+</XCUIElementTypeOther>
+<XCUIElementTypeStaticText label="Settings" x="151.5" y="94.9" width="58.9" height="17.7"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther label="Maps" identifier="card:com.apple.Maps:sceneID:com.apple.Maps-DBBA4BBC-DB64-47AF-A495-5FCD74CB795F" value="Active" x="17.7" y="128.8" width="266.2" height="577.1"/>
+<XCUIElementTypeOther label="Settings" identifier="card:com.apple.Preferences:sceneID:com.apple.Preferences-default" value="Active" x="86.7" y="124.4" width="270.2" height="585.9"/>
+<XCUIElementTypeOther label="SignIn" identifier="card:dev.jevpilot.signin:sceneID:dev.jevpilot.signin-0EF6E4B6-38CD-45B0-AF07-26E1D6A95400" value="Active" x="292.3" y="120.0" width="274.3" height="594.7"/>
+</XCUIElementTypeOther>
+<XCUIElementTypeOther identifier="handoff-banner" x="0.0" y="0.0" width="393.0" height="852.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+<XCUIElementTypeOther x="0.0" y="777.0" width="393.0" height="75.0">
+<XCUIElementTypeOther x="0.0" y="777.0" width="393.0" height="17.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+<XCUIElementTypeOther x="0.0" y="777.0" width="393.0" height="75.0">
+<XCUIElementTypeOther x="0.0" y="777.0" width="393.0" height="17.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+<XCUIElementTypeOther x="0.0" y="852.0" width="393.0" height="233.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+<XCUIElementTypeOther x="0.0" y="777.0" width="393.0" height="75.0">
+<XCUIElementTypeOther x="0.0" y="777.0" width="393.0" height="17.0"/>
+</XCUIElementTypeOther>
+</XCUIElementTypeOther>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeStatusBar x="0.0" y="0.0" width="393.0" height="54.0"/>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+</XCUIElementTypeWindow>
+<XCUIElementTypeWindow x="0.0" y="0.0" width="393.0" height="852.0">
+<XCUIElementTypeOther x="0.0" y="0.0" width="393.0" height="852.0"/>
+</XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

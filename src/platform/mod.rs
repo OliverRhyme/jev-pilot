@@ -22,6 +22,8 @@ mod android;
 #[cfg(feature = "browser")]
 #[cfg_attr(docsrs, doc(cfg(feature = "browser")))]
 pub mod browser;
+#[cfg(any(feature = "android", feature = "ios"))]
+mod code;
 #[cfg(feature = "ios")]
 mod ios;
 #[cfg(feature = "browser")]

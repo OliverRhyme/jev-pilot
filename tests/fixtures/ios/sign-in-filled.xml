@@ -1,0 +1,114 @@
+<XCUIElementTypeApplication bundle-id="dev.jevpilot.signin" label="SignIn" x="0" y="0" width="393" height="852">
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+    <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+     <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+      <XCUIElementTypeStaticText label="Sign in to Demo" x="101.7" y="179" width="189.7" height="33.7"/>
+      <XCUIElementTypeTextField value="ana@example.com" placeholderValue="Email" x="16" y="228.7" width="361" height="34"/>
+      <XCUIElementTypeSecureTextField value="••••••••••" placeholderValue="Password" x="16" y="278.7" width="361" height="34"/>
+      <XCUIElementTypeSwitch label="Remember me" value="0" x="16" y="328.7" width="361" height="31">
+       <XCUIElementTypeStaticText label="Remember me" x="16" y="334" width="111.3" height="20.3"/>
+       <XCUIElementTypeSwitch value="0" x="328" y="328.7" width="51" height="31"/>
+      </XCUIElementTypeSwitch>
+      <XCUIElementTypeButton label="Sign in" x="171" y="375.7" width="51.3" height="20.3"/>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+   </XCUIElementTypeOther>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="0" width="393" height="852"/>
+   <XCUIElementTypeOther x="0" y="516" width="393" height="336">
+    <XCUIElementTypeOther x="0" y="516" width="393" height="278"/>
+   </XCUIElementTypeOther>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="516" width="393" height="336">
+    <XCUIElementTypeOther x="0" y="516" width="393" height="45">
+     <XCUIElementTypeOther x="0" y="516" width="393" height="45">
+      <XCUIElementTypeOther x="0" y="516" width="393" height="45"/>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+    <XCUIElementTypeOther identifier="SystemInputAssistantView" x="0" y="516" width="393" height="45">
+     <XCUIElementTypeOther x="0" y="516" width="393" height="45">
+      <XCUIElementTypeOther identifier="CenterPageView" x="0" y="516" width="393" height="45">
+       <XCUIElementTypeOther x="0" y="-84" width="393" height="1245">
+        <XCUIElementTypeScrollView x="0" y="516" width="393" height="45"/>
+       </XCUIElementTypeOther>
+       <XCUIElementTypeOther x="0" y="516" width="393" height="45">
+        <XCUIElementTypeOther label="Typing Predictions" x="0" y="516" width="393" height="45">
+         <XCUIElementTypeOther x="0" y="516" width="393" height="45">
+          <XCUIElementTypeOther x="30" y="516" width="333" height="45">
+           <XCUIElementTypeButton label="Passwords" x="30" y="516" width="333" height="45">
+            <XCUIElementTypeImage identifier="kb-autofill-key" x="146.5" y="527" width="13" height="23"/>
+           </XCUIElementTypeButton>
+          </XCUIElementTypeOther>
+         </XCUIElementTypeOther>
+        </XCUIElementTypeOther>
+       </XCUIElementTypeOther>
+      </XCUIElementTypeOther>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+    <XCUIElementTypeOther x="0" y="561" width="393" height="233">
+     <XCUIElementTypeOther x="0" y="561" width="393" height="291">
+      <XCUIElementTypeOther x="0" y="561" width="393" height="291">
+       <XCUIElementTypeOther x="0" y="561" width="393" height="291"/>
+      </XCUIElementTypeOther>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+    <XCUIElementTypeOther x="0" y="561" width="393" height="233">
+     <XCUIElementTypeKeyboard x="0" y="561" width="393" height="233">
+      <XCUIElementTypeOther x="0" y="561" width="393" height="233">
+       <XCUIElementTypeOther identifier="UIKeyboardLayoutStar Preview" x="0" y="561" width="393" height="233">
+        <XCUIElementTypeKey label="q" x="0" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="w" x="39.3" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="e" x="78.7" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="r" x="118" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="t" x="157.3" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="y" x="196.7" y="568" width="39" height="46"/>
+        <XCUIElementTypeKey label="u" x="235.7" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="i" x="275" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="o" x="314.3" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="p" x="353.7" y="568" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="a" x="19.3" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="s" x="58.7" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="d" x="98" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="f" x="137.3" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="g" x="177.2" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="h" x="216.5" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="j" x="255.9" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="k" x="295.2" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="l" x="334.5" y="622" width="39.3" height="46"/>
+        <XCUIElementTypeButton label="shift" identifier="shift" x="0" y="676" width="50.3" height="46"/>
+        <XCUIElementTypeKey label="z" x="58.7" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="x" x="98" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="c" x="137.3" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="v" x="177.2" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="b" x="216.5" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="n" x="255.9" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="m" x="295.2" y="676" width="39.3" height="46"/>
+        <XCUIElementTypeKey label="delete" identifier="delete" x="342.7" y="676" width="50.3" height="46"/>
+        <XCUIElementTypeKey label="numbers" identifier="more" x="0" y="730" width="98.7" height="46"/>
+        <XCUIElementTypeButton label="Emoji" identifier="emoji" value="Tagalog" x="48.7" y="730" width="49.3" height="46"/>
+        <XCUIElementTypeKey label="space" identifier="space" x="97.3" y="730" width="197.7" height="46"/>
+        <XCUIElementTypeButton label="return" identifier="Return" x="295" y="730" width="98" height="46"/>
+       </XCUIElementTypeOther>
+      </XCUIElementTypeOther>
+     </XCUIElementTypeKeyboard>
+    </XCUIElementTypeOther>
+    <XCUIElementTypeOther x="0" y="561" width="393" height="291">
+     <XCUIElementTypeButton label="Next keyboard" value="Tagalog" x="8.5" y="783.7" width="68.1" height="68.7">
+      <XCUIElementTypeStaticText x="8.5" y="783.7" width="0" height="0"/>
+     </XCUIElementTypeButton>
+     <XCUIElementTypeButton label="Dictate" identifier="dictation" enabled="false" x="316.4" y="783.4" width="68.1" height="68.7">
+      <XCUIElementTypeStaticText x="316.4" y="783.4" width="0" height="0"/>
+     </XCUIElementTypeButton>
+    </XCUIElementTypeOther>
+   </XCUIElementTypeOther>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

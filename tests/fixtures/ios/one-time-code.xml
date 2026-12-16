@@ -1,0 +1,21 @@
+<XCUIElementTypeApplication bundle-id="dev.jevpilot.signin" label="SignIn" x="0" y="0" width="393" height="852">
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+    <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+     <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+      <XCUIElementTypeStaticText label="Enter the code we sent you" x="93" y="385.2" width="207" height="20.3"/>
+      <XCUIElementTypeTextField placeholderValue="6-digit code" x="16" y="352.9" width="361" height="34"/>
+      <XCUIElementTypeButton label="Verify" x="174.7" y="402.9" width="44" height="20.3"/>
+     </XCUIElementTypeOther>
+    </XCUIElementTypeOther>
+   </XCUIElementTypeOther>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+ <XCUIElementTypeWindow x="0" y="0" width="393" height="852">
+  <XCUIElementTypeOther x="0" y="0" width="393" height="852">
+   <XCUIElementTypeOther x="0" y="0" width="393" height="852"/>
+   <XCUIElementTypeOther x="0" y="852" width="393" height="233"/>
+  </XCUIElementTypeOther>
+ </XCUIElementTypeWindow>
+</XCUIElementTypeApplication>

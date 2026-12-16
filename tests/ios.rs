@@ -1,8 +1,8 @@
 //! Reading an XCUITest hierarchy.
 //!
-//! The fixture here was written by hand from the documented XCUITest attribute
-//! shape, not captured from a device. It pins the reader's behaviour but proves
-//! nothing about real hardware; see the caveat on [`jev_pilot::platform::Ios`].
+//! The screens in `tests/fixtures/ios/` were read off an iPhone 16 Simulator
+//! (iOS 18.6, Xcode 27.3): a small SwiftUI sign-in app, Settings and the home
+//! screen. The short hierarchies written out here pin shapes those do not hold.
 
 use jev_pilot::act::{Catalog, Operation};
 use jev_pilot::platform::Ios;
@@ -139,4 +139,199 @@ fn a_secure_text_field_is_protected() {
         protected,
         [("Email".to_owned(), false), ("Password".to_owned(), true)]
     );
+}
+
+/// A screen read off a Simulator.
+fn read(name: &str) -> jev_pilot::snapshot::Snapshot {
+    let path = format!("tests/fixtures/ios/{name}.xml");
+    let raw = std::fs::read_to_string(&path).expect("the fixture is there");
+    Ios.parse_hierarchy(&raw).expect("it parses")
+}
+
+/// Every row as a run would read it.
+fn rows(screen: &jev_pilot::snapshot::Snapshot) -> Vec<String> {
+    screen
+        .refs()
+        .map(|(_, element)| element.describe())
+        .collect()
+}
+
+/// An empty field has no label and no value, only a placeholder, and it is
+/// exactly the row a form needs acted on. It was dropped for having nothing
+/// to say, so a sign-in page offered nothing to sign in with.
+#[test]
+fn empty_fields_are_named_by_their_placeholders() {
+    let screen = read("sign-in");
+
+    assert_eq!(
+        rows(&screen),
+        ["Email — empty", "Password — empty", "Remember me — off"]
+    );
+    let marks: Vec<(bool, bool)> = screen
+        .refs()
+        .map(|(row, element)| (element.editable, screen.is_protected(row).expect("fresh")))
+        .collect();
+    assert_eq!(marks, [(true, false), (true, true), (false, false)]);
+}
+
+/// What a screen says, what it refuses, and whose it is travel with it.
+#[test]
+fn a_screen_says_its_headings_and_its_disabled_controls() {
+    let screen = read("sign-in");
+
+    assert_eq!(screen.notices().collect::<Vec<_>>(), ["Sign in to Demo"]);
+    assert_eq!(screen.unavailable().collect::<Vec<_>>(), ["Sign in"]);
+    assert_eq!(screen.app(), Some("dev.jevpilot.signin"));
+    assert!(!screen.keyboard_open());
+}
+
+/// A field that holds something keeps its name, and the keyboard is the
+/// rendering of a field rather than a row for every letter of the alphabet.
+#[test]
+fn a_filled_form_keeps_its_names_and_leaves_out_the_keyboard() {
+    let screen = read("sign-in-filled");
+
+    assert_eq!(
+        rows(&screen),
+        [
+            "Email — ana@example.com",
+            "Password — ••••••••••",
+            "Remember me — off",
+            "Sign in"
+        ]
+    );
+    assert!(screen.keyboard_open());
+}
+
+/// SwiftUI draws a toggle as a switch holding the real one, and a tap in the
+/// middle of the outer one lands on its words and does nothing.
+#[test]
+fn a_toggle_is_tapped_on_its_switch() {
+    let screen = read("sign-in");
+    let (toggle, _) = screen.refs().nth(2).expect("the toggle");
+
+    let at = screen.tap_point(toggle).expect("it can be reached");
+
+    assert!((328..=379).contains(&at.x), "{at:?}");
+}
+
+/// iOS does not mark a one-time-code field, so it is told by its name, as it
+/// is on Android, and a secret can be typed into it.
+#[test]
+fn a_one_time_code_field_takes_a_secret() {
+    let screen = read("one-time-code");
+
+    assert_eq!(rows(&screen), ["6-digit code — empty", "Verify"]);
+    let (field, _) = screen.refs().next().expect("the field");
+    assert!(screen.is_protected(field).expect("fresh"));
+}
+
+/// Nor is the code itself repeated once it is in.
+#[test]
+fn a_code_already_typed_is_not_repeated() {
+    let raw = std::fs::read_to_string("tests/fixtures/ios/one-time-code.xml")
+        .expect("the fixture is there")
+        .replace(
+            "placeholderValue=\"6-digit code\"",
+            "placeholderValue=\"6-digit code\" value=\"482913\"",
+        );
+    let screen = Ios.parse_hierarchy(&raw).expect("it parses");
+
+    assert_eq!(rows(&screen), ["6-digit code — filled in", "Verify"]);
+}
+
+/// A Settings row is a cell holding a button holding the words and two
+/// pictures. It is one row, said once, and what lies past the bottom of the
+/// screen or behind a bar is not offered.
+#[test]
+fn settings_rows_are_said_once_and_only_where_they_can_be_tapped() {
+    let screen = read("settings");
+    let rows = rows(&screen);
+
+    assert_eq!(rows[0], "Search — empty");
+    assert!(rows.contains(&"General".to_owned()), "{rows:?}");
+    assert_eq!(rows.iter().filter(|row| *row == "Dictate").count(), 1);
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("chevron") || row.contains("apple.id")),
+        "{rows:?}"
+    );
+    for (row, element) in screen.refs() {
+        let at = screen.tap_point(row).expect("in reach");
+        assert!((0..852).contains(&at.y), "{element:?}");
+    }
+    assert_eq!(screen.app(), Some("com.apple.Preferences"));
+}
+
+/// The home screen's rows are its icons, on the page now showing.
+#[test]
+fn the_home_screen_offers_its_icons() {
+    let rows = rows(&read("home-screen"));
+
+    assert!(rows.contains(&"Safari".to_owned()), "{rows:?}");
+    assert!(
+        !rows.iter().any(|row| row.contains("App Library")),
+        "{rows:?}"
+    );
+}
+
+/// The switcher's cards have no type of their own, only an identifier.
+#[test]
+fn the_app_switcher_offers_each_app() {
+    let rows = rows(&read("app-switcher"));
+
+    assert!(rows.iter().any(|row| row.starts_with("SignIn")), "{rows:?}");
+    assert!(!rows.iter().any(|row| row.contains("sceneID")), "{rows:?}");
+}
+
+/// An alert takes every touch, so what is behind it is neither offered nor
+/// said.
+#[test]
+fn only_an_alerts_own_rows_are_offered_under_it() {
+    let screen = Ios
+        .parse_hierarchy(
+            r#"
+<XCUIElementTypeApplication label="Bank" x="0" y="0" width="393" height="852">
+  <XCUIElementTypeButton label="Pay" x="0" y="700" width="393" height="44"/>
+  <XCUIElementTypeStaticText label="Balance" x="0" y="100" width="393" height="20"/>
+  <XCUIElementTypeAlert label="Log out?" x="60" y="350" width="270" height="140">
+    <XCUIElementTypeStaticText label="Log out?" x="80" y="360" width="230" height="20"/>
+    <XCUIElementTypeButton label="Cancel" x="60" y="446" width="135" height="44"/>
+    <XCUIElementTypeButton label="Log out" x="195" y="446" width="135" height="44"/>
+  </XCUIElementTypeAlert>
+</XCUIElementTypeApplication>"#,
+        )
+        .expect("it parses");
+
+    assert_eq!(rows(&screen), ["Cancel", "Log out"]);
+    assert_eq!(screen.notices().collect::<Vec<_>>(), ["Log out?"]);
+}
+
+/// A list scrolls under the bars, and a tap there lands on the bar.
+#[test]
+fn a_row_scrolled_behind_a_bar_is_not_offered() {
+    let screen = Ios
+        .parse_hierarchy(
+            r#"
+<XCUIElementTypeApplication label="Bank" x="0" y="0" width="393" height="852">
+  <XCUIElementTypeTable x="0" y="0" width="393" height="852">
+    <XCUIElementTypeCell label="Behind the top" x="0" y="50" width="393" height="44"/>
+    <XCUIElementTypeCell label="Half behind" x="0" y="80" width="393" height="44"/>
+    <XCUIElementTypeCell label="Behind the tabs" x="0" y="790" width="393" height="44"/>
+  </XCUIElementTypeTable>
+  <XCUIElementTypeNavigationBar identifier="Accounts" x="0" y="50" width="393" height="54">
+    <XCUIElementTypeButton label="Back" x="8" y="56" width="70" height="44"/>
+  </XCUIElementTypeNavigationBar>
+  <XCUIElementTypeTabBar x="0" y="769" width="393" height="83">
+    <XCUIElementTypeButton label="Home" selected="true" x="0" y="769" width="196" height="49"/>
+  </XCUIElementTypeTabBar>
+</XCUIElementTypeApplication>"#,
+        )
+        .expect("it parses");
+
+    assert_eq!(rows(&screen), ["Half behind", "Back", "Home — selected"]);
+    let (half, _) = screen.refs().next().expect("the row");
+    let at = screen.tap_point(half).expect("in reach");
+    assert!(at.y >= 104, "below the bar: {at:?}");
 }
