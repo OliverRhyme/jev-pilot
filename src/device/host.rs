@@ -99,7 +99,7 @@ impl Host for Machine {
     }
 
     fn ask(&self, request: &Request<'_>) -> Result<Reply, Unreachable> {
-        super::loopback::ask(request)
+        super::loopback::ask(request, None)
     }
 
     fn pause(&self, how_long: Duration) {

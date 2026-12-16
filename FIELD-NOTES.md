@@ -501,7 +501,8 @@ XCTest also behaves in ways a driver has to know:
 - **It logs what it types.** `Typing hunter2%s!` was in the Simulator's unified
   log and in two files of the running test, and the words are in the result
   bundle at the end. Turning the subsystem's log off on the Simulator stops the
-  first; the files are deleted while open.
+  first, the files are deleted while open, and Xcode is ended before it writes
+  the last.
 - **Touching an app under a permission prompt answers the prompt.** Gestures go
   through the home screen's coordinates instead, and the prompt is read as the
   screen.
@@ -512,12 +513,17 @@ XCTest also behaves in ways a driver has to know:
   press to reach the home screen.
 - **Its `xcodebuild` outlives a runner that is killed**, and waits for it. It is
   ended by name.
+- **A gesture that fails does not stop the test.** Typing went on after a tap
+  that had missed, into whichever field was chosen before. It is checked now.
 
 A run then signed in end to end: email, a password and a code from `secret:`,
 a toggle, two buttons, and done on the first screen. 20s over 13 steps, with
 reads of 45 to 113ms. The password was then looked for in the Simulator's log,
 the Mac's log, jev-pilot's files and the temporary folder, and was in none.
 
-Still open: `quiet` (how long the screen has been still) is not reported on iOS;
-in the app switcher a card mostly under another is listed as out of reach; and
-a system alert over an app is shown as that app's.
+The same sign-in with Jev deciding, given the steps in order, took 8 steps and
+16s and asked nothing: operations at 0.64 to 0.88, targets at 0.87 and above.
+It tapped each field before typing into it, which the typing does anyway.
+
+XCTest reports no changes to a screen, so `quiet` on iOS is how long every
+reading of it has been the same, not how long since an event.

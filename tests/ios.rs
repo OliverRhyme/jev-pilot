@@ -240,6 +240,30 @@ fn a_code_already_typed_is_not_repeated() {
     assert_eq!(rows(&screen), ["6-digit code — filled in", "Verify"]);
 }
 
+/// Apps space a code out as it is typed, and some name the box only for their
+/// own tests.
+#[test]
+fn a_code_is_known_spaced_out_or_by_its_identifier_alone() {
+    for field in [
+        r#"placeholderValue="6-digit code" value="482 913""#,
+        r#"placeholderValue="Security code" value="482-913""#,
+        r#"identifier="otp_code" value="482913""#,
+    ] {
+        let screen = Ios
+            .parse_hierarchy(&format!(
+                r#"<XCUIElementTypeApplication x="0" y="0" width="393" height="852">
+                     <XCUIElementTypeTextField {field} x="0" y="100" width="393" height="40"/>
+                     <XCUIElementTypeTextField x="0" y="200" width="393" height="40"/>
+                   </XCUIElementTypeApplication>"#
+            ))
+            .expect("it parses");
+
+        let (row, element) = screen.refs().next().expect("the field");
+        assert_eq!(element.detail.as_deref(), Some("filled in"), "{field}");
+        assert!(screen.is_protected(row).expect("fresh"), "{field}");
+    }
+}
+
 /// A Settings row is a cell holding a button holding the words and two
 /// pictures. It is one row, said once, and what lies past the bottom of the
 /// screen or behind a bar is not offered.
@@ -250,7 +274,10 @@ fn settings_rows_are_said_once_and_only_where_they_can_be_tapped() {
 
     assert_eq!(rows[0], "Search — empty");
     assert!(rows.contains(&"General".to_owned()), "{rows:?}");
-    assert_eq!(rows.iter().filter(|row| *row == "Dictate").count(), 1);
+    let mut once = rows.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(once.len(), rows.len(), "{rows:?}");
     assert!(
         !rows
             .iter()
@@ -283,6 +310,32 @@ fn the_app_switcher_offers_each_app() {
 
     assert!(rows.iter().any(|row| row.starts_with("SignIn")), "{rows:?}");
     assert!(!rows.iter().any(|row| row.contains("sceneID")), "{rows:?}");
+}
+
+/// Each card lies partly under the next, and is tapped on what shows of it.
+#[test]
+fn a_card_under_another_is_tapped_where_it_shows() {
+    let screen = read("app-switcher");
+    let (maps, _) = screen
+        .refs()
+        .find(|(_, row)| &*row.label == "Maps")
+        .expect("the card");
+
+    let at = screen.tap_point(maps).expect("it can be reached");
+
+    assert!((18..86).contains(&at.x), "{at:?}");
+}
+
+#[test]
+fn how_long_the_screen_has_been_still_is_read() {
+    let still = |root: &str| {
+        Ios.parse_hierarchy(&format!("<XCUIElementTypeApplication {root}/>"))
+            .expect("it parses")
+            .quiet_for_ms()
+    };
+
+    assert_eq!(still(r#"quiet-ms="340""#), Some(340));
+    assert_eq!(still(""), None);
 }
 
 /// An alert takes every touch, so what is behind it is neither offered nor
@@ -334,4 +387,22 @@ fn a_row_scrolled_behind_a_bar_is_not_offered() {
     let (half, _) = screen.refs().next().expect("the row");
     let at = screen.tap_point(half).expect("in reach");
     assert!(at.y >= 104, "below the bar: {at:?}");
+}
+
+/// The bars of the screen behind a sheet are behind it too.
+#[test]
+fn a_sheet_over_a_tab_bar_keeps_its_buttons() {
+    let screen = Ios
+        .parse_hierarchy(
+            r#"
+<XCUIElementTypeApplication label="Bank" x="0" y="0" width="393" height="852">
+  <XCUIElementTypeTabBar x="0" y="769" width="393" height="83"/>
+  <XCUIElementTypeSheet x="0" y="600" width="393" height="252">
+    <XCUIElementTypeButton label="Cancel" x="8" y="778" width="377" height="56"/>
+  </XCUIElementTypeSheet>
+</XCUIElementTypeApplication>"#,
+        )
+        .expect("it parses");
+
+    assert_eq!(rows(&screen), ["Cancel"]);
 }

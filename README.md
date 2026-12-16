@@ -516,7 +516,7 @@ XCTest keeps its own record of every word a test types, in plain text: in the
 Simulator's log, and in files on the Mac. Passwords are typed the same way as
 anything else, so jev-pilot turns that one log off on the Simulator it drives
 (`com.apple.dt.xctest`), deletes the files as soon as the runner is up, and
-deletes the test's result when it ends. If it cannot do the first two, it does
+ends Xcode before it can write the test's result. If it cannot do the first two, it does
 not drive the Simulator. A one-time-code field is told by its name, because iOS
 does not mark one, and the code in it is never shown.
 
@@ -1017,10 +1017,10 @@ action; a handful of runs is not that.
 **A `Done` verdict is taken at face value.** Browser Use's Jev agent verifies
 its own `DONE` independently, and that is the right shape. Not done here.
 
-The iOS Simulator loop has signed in to a small test app end to end, with the
-password and the one-time code typed from secrets and the decisions answered
-from the desk. It has not been measured with Jev deciding, or on a large app.
-A physical iPhone is not supported yet.
+The iOS Simulator loop has signed in to a small test app end to end with Jev
+deciding: 8 steps in 16 seconds, no questions asked, with the password and the
+one-time code typed from secrets. It has not been tried on a large app. A
+physical iPhone is not supported yet.
 
 ## Scope
 

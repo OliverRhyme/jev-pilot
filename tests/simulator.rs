@@ -45,6 +45,12 @@ struct Script {
     /// A program whose line contains this fails.
     fails: RefCell<Option<&'static str>>,
     no_log_files: Cell<bool>,
+    /// How many times looking for the log files fails before it works.
+    stumbles: Cell<u32>,
+    /// Xcode ends at once instead of starting the runner.
+    stillborn: Cell<bool>,
+    /// Something that is not the runner has its port.
+    stranger: Cell<bool>,
     screen: RefCell<String>,
     answer: RefCell<String>,
 }
@@ -88,6 +94,13 @@ impl Mac for Scripted {
                 said: "it did not work".into(),
             });
         }
+        if line.contains("-delete") && self.0.stumbles.get() > 0 {
+            self.0.stumbles.set(self.0.stumbles.get() - 1);
+            return Err(SimulatorError::Program {
+                program: program.into(),
+                said: "No such file or directory".into(),
+            });
+        }
         Ok(match () {
             () if line.contains("list devices") => BOOTED.to_owned(),
             () if line.contains("listapps") => APPS.to_owned(),
@@ -101,6 +114,13 @@ impl Mac for Scripted {
 
     fn start(&self, args: &[&str], env: &[(&str, &str)]) -> Result<(), SimulatorError> {
         self.0.did.borrow_mut().push(format!("start {}", args[0]));
+        if self.0.stillborn.get() {
+            self.0.files.borrow_mut().insert(
+                PathBuf::from(args[3]),
+                "it is not booted\njev-pilot: ended\n".to_owned(),
+            );
+            return Ok(());
+        }
         let of = |name: &str| {
             env.iter()
                 .find(|(known, _)| *known == name)
@@ -128,18 +148,29 @@ impl Mac for Scripted {
                 request.body.unwrap_or_default()
             ));
         }
+        if self.0.stranger.get() {
+            assert_eq!(path, "/ping", "a stranger is asked nothing else");
+            assert_eq!(request.token, None, "nor handed the token");
+            return Ok(Reply {
+                status: 200,
+                body: "hello".to_owned(),
+            });
+        }
         let up = self.0.up.borrow().clone();
         let Some((token, key)) = up else {
             return Err(Unreachable("connection refused".into()));
         };
-        if request.token != Some(&token) {
+        if path != "/ping" && request.token != Some(&token) {
             return Ok(Reply {
                 status: 401,
                 body: "unauthorized".into(),
             });
         }
         let body = match path {
-            "/ping" => format!(r#"{{"runner":"dev.jevpilot.runner","key":"{key}"}}"#),
+            "/ping" => {
+                assert_eq!(request.token, None, "a ping shows nobody the token");
+                format!(r#"{{"runner":"dev.jevpilot.runner","key":"{key}","simulator":"{ID}"}}"#)
+            }
             "/screen" => self.0.screen.borrow().clone(),
             "/quit" => {
                 *self.0.up.borrow_mut() = None;
@@ -436,4 +467,100 @@ fn typing_that_fails_never_repeats_the_words() {
     assert!(!typed.was_made());
     assert!(!format!("{typed:?}").contains("hunter2"));
     assert_eq!(tapped.said(), Some("could not type hunter2"));
+}
+
+/// The answer to a question can take longer than the runner stays up, and the
+/// gesture is the first thing asked of it then.
+#[test]
+fn a_runner_that_has_gone_is_started_again_to_make_a_gesture() {
+    let mac = Scripted::new();
+    let mut device = mac.open().expect("it starts");
+    *mac.0.up.borrow_mut() = None;
+
+    let tapped = device
+        .perform(&Command::Tap(Point { x: 1, y: 2 }))
+        .expect("it comes back");
+
+    assert_eq!(tapped, Performed::Done);
+}
+
+/// Another command may have started a new one, with a token of its own.
+#[test]
+fn a_runner_started_by_another_command_is_found() {
+    let mac = Scripted::new();
+    let mut first = mac.open().expect("it starts");
+    *mac.0.up.borrow_mut() = None;
+    mac.open().expect("it starts again");
+
+    first.observe().expect("the new one answers");
+    first
+        .perform(&Command::Tap(Point { x: 1, y: 2 }))
+        .expect("and is driven");
+}
+
+/// Xcode moves files about while the runner comes up.
+#[test]
+fn looking_for_the_log_files_is_tried_again() {
+    let mac = Scripted::new();
+    mac.0.stumbles.set(3);
+
+    mac.open().expect("it gets there");
+}
+
+/// Left up, it would go on writing what is typed to files nobody deletes.
+#[test]
+fn a_start_that_fails_leaves_nothing_behind() {
+    let mac = Scripted::new();
+    mac.0.stumbles.set(u32::MAX);
+
+    mac.open().expect_err("the files are never found");
+
+    let did = mac.did();
+    let ended = did.iter().rposition(|line| line.contains("pkill"));
+    let started = position(&did, "start ");
+    assert!(ended.is_some_and(|ended| ended > started), "{did:#?}");
+    let swept = did.iter().rposition(|line| line.contains("rm -rf"));
+    assert!(swept > ended, "{did:#?}");
+}
+
+#[test]
+fn an_xcode_that_gives_up_is_not_waited_for() {
+    let mac = Scripted::new();
+    mac.0.stillborn.set(true);
+
+    let error = mac.open().expect_err("there is no runner");
+
+    assert!(error.to_string().contains("it is not booted"), "{error}");
+    assert!(!error.to_string().contains("ended"), "{error}");
+}
+
+/// A port is used again by whatever asks for one next.
+#[test]
+fn a_stranger_on_the_old_port_is_shown_no_token_and_told_nothing() {
+    let mac = Scripted::new();
+    mac.open().expect("it starts");
+    mac.0.stranger.set(true);
+
+    mac.open().expect_err("the runner never answers");
+}
+
+#[test]
+fn an_id_in_lower_case_is_the_same_simulator() {
+    let device = SimulatorDevice::on(Scripted::new(), &ID.to_lowercase()).expect("it starts");
+
+    assert_eq!(device.id(), ID);
+}
+
+/// The run would go on with whatever screen was there.
+#[test]
+fn an_app_that_will_not_open_is_an_error() {
+    let mac = Scripted::new();
+    let mut device = mac.open().expect("it starts");
+    r#"{"success":false,"reason":"it crashed"}"#.clone_into(&mut mac.0.answer.borrow_mut());
+
+    let error = device
+        .perform(&Command::Launch("dev.jevpilot.signin".into()))
+        .expect_err("it did not open");
+
+    assert!(error.to_string().contains("it crashed"), "{error}");
 }

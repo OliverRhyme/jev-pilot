@@ -50,13 +50,23 @@ const RUNNER_APP: &str = "dev.jevpilot.runner.xctrunner";
 /// The app that draws the home screen.
 const HOME_SCREEN: &str = "com.apple.springboard";
 
-/// Runs the test, and removes its result bundle however it ends: the bundle
-/// lists every step, with the words that were typed. Nothing it prints is kept
-/// for the same reason; what it says when it cannot start goes to `$4`.
+/// Runs the test, and ends it without letting Xcode write its result: that
+/// lists every step, with the words that were typed. The runner says it is done
+/// by making a file beside the result, and waits to be ended. Nothing Xcode
+/// prints is kept for the same reason, but what it says when it cannot start,
+/// which goes to `$4`.
 const RUN: &str = "xcodebuild test-without-building \
     -project \"$1/JevPilotRunner.xcodeproj\" -scheme JevPilotRunner \
     -destination \"id=$2\" -derivedDataPath \"$1/build\" -resultBundlePath \"$3/run.xcresult\" \
-    >/dev/null 2>\"$4\"; rm -rf \"$3\"";
+    >/dev/null 2>\"$4\" & xcode=$!
+    while kill -0 $xcode && ! [ -e \"$3/done\" ]; do sleep 1; done
+    kill -9 $xcode; wait $xcode; rm -rf \"$3\"; echo 'jev-pilot: ended' >>\"$4\"";
+
+/// The last line of that file once Xcode has gone.
+const ENDED: &str = "jev-pilot: ended";
+
+/// What the runner calls itself.
+const RUNNER: &str = "dev.jevpilot.runner";
 
 /// How long the runner is given to come up, in half seconds.
 const START_TRIES: u32 = 240;
@@ -187,7 +197,9 @@ impl Mac for ThisMac {
     }
 
     fn ask(&self, request: &Request<'_>) -> Result<Reply, Unreachable> {
-        super::loopback::ask(request)
+        // XCTest itself gives up on an app after a minute. A port may have
+        // gone to a program that never answers.
+        super::loopback::ask(request, Some(Duration::from_secs(120)))
     }
 
     fn pause(&self, how_long: Duration) {
@@ -387,14 +399,34 @@ impl Session {
         })
     }
 
-    /// Whether a runner built from this source is at the other end.
-    fn is_up<M: Mac>(&self, mac: &M) -> bool {
-        self.ask(mac, Method::Get, "/ping", None)
-            .is_ok_and(|reply| {
-                reply.status == 200
-                    && serde_json::from_str::<Value>(&reply.body)
-                        .is_ok_and(|said| said["key"] == *source_key())
+    /// What the runner of this Simulator says of itself, when it is what is
+    /// at the other end. Asked without the token, because the port may have
+    /// gone to another program since.
+    fn answers<M: Mac>(&self, mac: &M, id: &str) -> Option<Value> {
+        let reply = mac
+            .ask(&Request {
+                method: Method::Get,
+                url: &format!("http://127.0.0.1:{}/ping", self.port),
+                token: None,
+                body: None,
             })
+            .ok()?;
+        serde_json::from_str::<Value>(&reply.body)
+            .ok()
+            .filter(|said| said["runner"] == RUNNER && said["simulator"] == *id)
+    }
+
+    /// Whether a runner built from this source is at the other end.
+    fn is_up<M: Mac>(&self, mac: &M, id: &str) -> bool {
+        self.answers(mac, id)
+            .is_some_and(|said| said["key"] == *source_key())
+    }
+
+    /// Ask the runner to go, if it is there.
+    fn quit<M: Mac>(&self, mac: &M, id: &str) {
+        if self.answers(mac, id).is_some() {
+            let _ = self.ask(mac, Method::Post, "/quit", None);
+        }
     }
 }
 
@@ -424,7 +456,9 @@ impl<M: Mac> SimulatorDevice<M> {
     /// # Errors
     /// As [`SimulatorDevice::open`].
     pub fn on(mac: M, id: &str) -> Result<Self, SimulatorError> {
-        let session = reach(&mac, id)?;
+        // Xcode knows them in capitals only.
+        let id = id.to_ascii_uppercase();
+        let session = reach(&mac, &id)?;
         let device = Self {
             mac,
             id: id.into(),
@@ -450,24 +484,59 @@ impl<M: Mac> SimulatorDevice<M> {
             .map(|id| id.trim_end_matches(';').trim_matches('"'))
             .filter(|id| *id != RUNNER_APP)
             .collect();
-        self.act(&json!({"cmd": "apps", "apps": apps})).map(drop)
+        let told = json!({"cmd": "apps", "apps": apps}).to_string();
+        match self
+            .session
+            .ask(&self.mac, Method::Post, "/action", Some(&told))
+            .map_err(SimulatorError::Gone)?
+        {
+            Reply { status: 200, .. } => Ok(()),
+            reply => Err(SimulatorError::Runner(reply.body.into())),
+        }
+    }
+
+    /// Ask the runner something, first starting it again if it has gone. It
+    /// goes after a while with nobody asking, and a question to a person can
+    /// take longer than that.
+    fn ask(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<String, SimulatorError> {
+        // Found out before rather than after: a gesture that got no answer may
+        // have been made, and must not be made twice.
+        if !self.session.is_up(&self.mac, &self.id) {
+            self.reach_again()?;
+        }
+        let mut reply = self
+            .session
+            .ask(&self.mac, method, path, body)
+            .map_err(SimulatorError::Gone)?;
+        // Another command started a new one.
+        if reply.status == 401 {
+            self.reach_again()?;
+            reply = self
+                .session
+                .ask(&self.mac, method, path, body)
+                .map_err(SimulatorError::Gone)?;
+        }
+        if reply.status == 200 {
+            Ok(reply.body)
+        } else {
+            Err(SimulatorError::Runner(reply.body.into()))
+        }
+    }
+
+    fn reach_again(&mut self) -> Result<(), SimulatorError> {
+        self.session = reach(&self.mac, &self.id)?;
+        self.tell_apps()
     }
 
     /// Send one action. The reason it was not carried out, if it was not.
-    fn act(&self, action: &Value) -> Result<Option<Box<str>>, SimulatorError> {
-        let reply = self
-            .session
-            .ask(
-                &self.mac,
-                Method::Post,
-                "/action",
-                Some(&action.to_string()),
-            )
-            .map_err(SimulatorError::Gone)?;
-        if reply.status != 200 {
-            return Err(SimulatorError::Runner(reply.body.into()));
-        }
-        let said: Value = serde_json::from_str(&reply.body).unwrap_or_default();
+    fn act(&mut self, action: &Value) -> Result<Option<Box<str>>, SimulatorError> {
+        let answer = self.ask(Method::Post, "/action", Some(&action.to_string()))?;
+        let said: Value = serde_json::from_str(&answer).unwrap_or_default();
         Ok((said["success"] != true).then(|| {
             said["reason"]
                 .as_str()
@@ -484,7 +553,7 @@ fn reach<M: Mac>(mac: &M, id: &str) -> Result<Session, SimulatorError> {
     let standing = || {
         mac.read(&kept)
             .and_then(|raw| Session::parse(&raw))
-            .filter(|session| session.is_up(mac))
+            .filter(|session| session.is_up(mac, id))
     };
     if let Some(session) = standing() {
         return Ok(session);
@@ -497,9 +566,9 @@ fn reach<M: Mac>(mac: &M, id: &str) -> Result<Session, SimulatorError> {
     // One from another version is asked to go, and one that does not answer
     // is ended.
     if let Some(old) = mac.read(&kept).and_then(|raw| Session::parse(&raw)) {
-        let _ = old.ask(mac, Method::Post, "/quit", None);
+        old.quit(mac, id);
     }
-    end(mac, id);
+    end(mac, &folder, id);
 
     let built = build(mac, &folder, id)?;
     // Off for the life of the Simulator, for this one kind of message.
@@ -523,11 +592,28 @@ fn reach<M: Mac>(mac: &M, id: &str) -> Result<Session, SimulatorError> {
 }
 
 /// End whatever runner is on this Simulator, and the Xcode that started it,
-/// which would otherwise go on waiting for it. There may be none.
-fn end<M: Mac>(mac: &M, id: &str) {
-    let _ = mac.run("xcrun", &["simctl", "terminate", id, RUNNER_APP]);
+/// which would otherwise go on waiting for it, and remove what they left. There
+/// may be none. Xcode is given no chance to write its result.
+fn end<M: Mac>(mac: &M, folder: &Path, id: &str) {
     let xcode = format!("test-without-building .*JevPilotRunner.* id={id}");
-    let _ = mac.run("pkill", &["-f", &xcode]);
+    let _ = mac.run("pkill", &["-KILL", "-f", &xcode]);
+    let _ = mac.run("xcrun", &["simctl", "terminate", id, RUNNER_APP]);
+    let left = format!("results-{id}-*");
+    let _ = mac.run(
+        "find",
+        &[
+            &folder.to_string_lossy(),
+            "-maxdepth",
+            "1",
+            "-name",
+            &left,
+            "-exec",
+            "rm",
+            "-rf",
+            "{}",
+            "+",
+        ],
+    );
 }
 
 /// Build the runner with this Mac's Xcode, unless that has been done.
@@ -569,7 +655,8 @@ fn build<M: Mac>(mac: &M, folder: &Path, id: &str) -> Result<PathBuf, SimulatorE
     Ok(project)
 }
 
-/// Start the runner, and shut its log files before it has typed anything.
+/// Start the runner, and shut its log files before it has typed anything. One
+/// that fails at either is not left running.
 fn start<M: Mac>(
     mac: &M,
     folder: &Path,
@@ -580,10 +667,28 @@ fn start<M: Mac>(
         port: mac.free_port()?,
         token: Token::random().map_err(files)?,
     };
-    // One of its own each time: the last runner removes its own as it goes.
+    // A folder of its own each time, because the last one's may be on its way
+    // out still.
     let results = folder.join(format!("results-{id}-{}", session.port));
-    let complaint = folder.join(format!("{id}.log"));
-    mac.remove(&results);
+    let started =
+        come_up(mac, &session, project, &results, id).and_then(|()| shut_log_files(mac, &results));
+    if let Err(error) = started {
+        session.quit(mac, id);
+        end(mac, folder, id);
+        return Err(error);
+    }
+    Ok(session)
+}
+
+/// Start Xcode on the runner, and wait until it answers.
+fn come_up<M: Mac>(
+    mac: &M,
+    session: &Session,
+    project: &Path,
+    results: &Path,
+    id: &str,
+) -> Result<(), SimulatorError> {
+    let complaint = results.with_extension("log");
     mac.start(
         &[
             &project.to_string_lossy(),
@@ -595,48 +700,61 @@ fn start<M: Mac>(
             ("TEST_RUNNER_JEV_PORT", &session.port.to_string()),
             ("TEST_RUNNER_JEV_TOKEN", session.token.expose()),
             ("TEST_RUNNER_JEV_KEY", &source_key()),
+            ("TEST_RUNNER_JEV_SIMULATOR", id),
+            (
+                "TEST_RUNNER_JEV_DONE",
+                &results.join("done").to_string_lossy(),
+            ),
         ],
     )?;
-    let up = (0..START_TRIES).any(|_| {
-        session.is_up(mac) || {
-            mac.pause(Duration::from_millis(500));
-            false
+    let said = || mac.read(&complaint).unwrap_or_default();
+    for _ in 0..START_TRIES {
+        if session.is_up(mac, id) {
+            return Ok(());
         }
-    });
-    if !up {
-        end(mac, id);
-        let said = mac.read(&complaint).unwrap_or_default();
-        return Err(SimulatorError::NotStarted(said.trim().into()));
+        if said().contains(ENDED) {
+            break;
+        }
+        mac.pause(Duration::from_millis(500));
     }
-    // The files stay open, so XCTest goes on writing to them and nothing can
-    // read them.
+    Err(SimulatorError::NotStarted(
+        said().replace(ENDED, "").trim().into(),
+    ))
+}
+
+/// Delete the files XCTest writes what it types to. They stay open, so it
+/// goes on writing and nothing can read them.
+fn shut_log_files<M: Mac>(mac: &M, results: &Path) -> Result<(), SimulatorError> {
     let (mut printed, mut kept) = (false, false);
     for _ in 0..40 {
-        let gone = mac.run(
-            "find",
-            &[
-                &results.to_string_lossy(),
-                "-type",
-                "f",
-                "(",
-                "-name",
-                "StandardOutput*",
-                "-o",
-                "-name",
-                "Session-*",
-                ")",
-                "-print",
-                "-delete",
-            ],
-        )?;
+        // Xcode moves files about while the test starts, and find fails when
+        // one goes from under it.
+        let gone = mac
+            .run(
+                "find",
+                &[
+                    &results.to_string_lossy(),
+                    "-type",
+                    "f",
+                    "(",
+                    "-name",
+                    "StandardOutput*",
+                    "-o",
+                    "-name",
+                    "Session-*",
+                    ")",
+                    "-print",
+                    "-delete",
+                ],
+            )
+            .unwrap_or_default();
         printed |= gone.contains("StandardOutput");
         kept |= gone.contains("Session-");
         if printed && kept {
-            return Ok(session);
+            return Ok(());
         }
         mac.pause(Duration::from_millis(250));
     }
-    let _ = session.ask(mac, Method::Post, "/quit", None);
     Err(SimulatorError::Logged)
 }
 
@@ -685,19 +803,8 @@ impl<M: Mac> Device for SimulatorDevice<M> {
     }
 
     fn observe(&mut self) -> Result<Snapshot, SimulatorError> {
-        let mut read = self.session.ask(&self.mac, Method::Get, "/screen", None);
-        if read.is_err() {
-            // It goes after a while with nobody asking, and a question to a
-            // person can take longer than that. Reading twice does no harm.
-            self.session = reach(&self.mac, &self.id)?;
-            self.tell_apps()?;
-            read = self.session.ask(&self.mac, Method::Get, "/screen", None);
-        }
-        let reply = read.map_err(SimulatorError::Gone)?;
-        if reply.status != 200 {
-            return Err(SimulatorError::Runner(reply.body.into()));
-        }
-        Ios.parse_hierarchy(&reply.body)
+        let screen = self.ask(Method::Get, "/screen", None)?;
+        Ios.parse_hierarchy(&screen)
             .map_err(SimulatorError::Hierarchy)
     }
 
@@ -718,6 +825,8 @@ impl<M: Mac> Device for SimulatorDevice<M> {
         self.mac.pause(SETTLE);
         Ok(match (refused, command) {
             (None, _) => Performed::Done,
+            // Going on would be driving whatever else is in front.
+            (Some(reason), Command::Launch(_)) => return Err(SimulatorError::Runner(reason)),
             // XCTest's account may quote the words, and they may be a secret.
             (Some(_), Command::TypeText { .. }) => {
                 Performed::Refused("the field did not take the text".into())

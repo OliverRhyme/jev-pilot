@@ -101,7 +101,8 @@ impl Ios {
     ///
     /// The attributes are XCUITest's own (`label`, `value`, `identifier`,
     /// `placeholderValue`, `enabled`, `selected` and the frame), on a tag named
-    /// for the element's type. `bundle-id` on the root says whose screen it is.
+    /// for the element's type. `bundle-id` on the root says whose screen it is, and
+    /// `quiet-ms` how long it has been still.
     ///
     /// The reading is this platform's own rather than part of [`Platform`]:
     /// nothing reads a hierarchy without knowing which platform spelled it,
@@ -138,9 +139,14 @@ impl Ios {
         let mut protected = Vec::new();
         let mut elements: Vec<Element> = Vec::new();
         for node in &actionable {
-            let Some(bounds) = screen.within_reach(&touched(node)) else {
+            let Some(mut bounds) = screen.within_reach(&touched(node)) else {
                 continue;
             };
+            if is_card(node)
+                && let Some(next) = next_card(node)
+            {
+                bounds.right = bounds.right.min(next.left.max(bounds.left + 1));
+            }
             let Some((label, detail, secret)) = described(node, lone_code_box) else {
                 continue;
             };
@@ -166,6 +172,10 @@ impl Ios {
                     .in_app(attribute(&document.root_element(), "bundle-id").map(Box::from))
                     .saying(screen.notices())
                     .offering_but_refusing(screen.refused())
+                    .quiet_for(
+                        attribute(&document.root_element(), "quiet-ms")
+                            .and_then(|ms| ms.parse().ok()),
+                    )
             })
             .map_err(HierarchyError::from)
     }
@@ -235,6 +245,8 @@ impl<'a, 'input> Screen<'a, 'input> {
             .next_back()
             .map_or(application, |(modal, _)| modal);
         let bars = of_kind(&["NavigationBar", "TabBar", "Toolbar"])
+            // Those behind an alert or a sheet are behind its buttons too.
+            .filter(|(node, _)| node.ancestors().any(|above| above == root))
             .filter(|(_, bar)| {
                 frame.is_some_and(|frame| (bar.right - bar.left) * 2 > frame.right - frame.left)
             })
@@ -372,15 +384,15 @@ fn described(
             .filter(|value| Some(*value) != attribute(node, "placeholderValue"));
         let is_password = kind_of(node) == Some("SecureTextField");
         let is_code = !is_password
-            && holds.is_none_or(|held| {
-                held.chars().count() <= 10 && !held.chars().any(char::is_whitespace)
-            })
-            && name.map_or(lone_code_box, |name| {
-                names_a_code(&format!(
-                    "{name} {}",
-                    attribute(node, "identifier").unwrap_or_default()
-                ))
-            });
+            && holds.is_none_or(could_be_a_code)
+            && match (name, attribute(node, "identifier")) {
+                (None, None) => lone_code_box,
+                (name, identifier) => names_a_code(&format!(
+                    "{} {}",
+                    name.unwrap_or_default(),
+                    identifier.unwrap_or_default()
+                )),
+            };
         let detail = match holds {
             None => "empty",
             // The code itself is as secret as a password, and not shown as
@@ -402,6 +414,15 @@ fn described(
         texts.find(|text| !label.contains(&**text))
     });
     Some((label, detail, false))
+}
+
+/// Whether what a field holds is short enough to be a code, however the app
+/// spaces it out.
+fn could_be_a_code(held: &str) -> bool {
+    held.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .count()
+        <= 10
 }
 
 /// What a field is called, as opposed to what it holds.
@@ -440,18 +461,23 @@ fn inner_switch<'a, 'input>(
 }
 
 /// Whether another row already speaks for this one: the switch inside a
-/// switch, and the cell that only wraps a control of the same name.
+/// switch, and the cell that only wraps a control and adds no words to it.
 fn says_what_it_holds(node: &roxmltree::Node) -> bool {
     match kind_of(node) {
         Some("Switch") => node
             .ancestors()
             .skip(1)
             .any(|above| kind_of(&above) == Some("Switch")),
-        Some("Cell") => attribute(node, "label").is_some_and(|label| {
-            node.descendants()
-                .skip(1)
-                .any(|inner| is_actionable(&inner) && attribute(&inner, "label") == Some(label))
-        }),
+        Some("Cell") => {
+            let mut says = Vec::new();
+            collect_texts(node, &mut says, true);
+            node.descendants().skip(1).any(|inner| {
+                is_actionable(&inner)
+                    && (says.is_empty()
+                        || attribute(&inner, "label")
+                            .is_some_and(|label| says.iter().all(|said| &**said == label)))
+            })
+        }
         _ => false,
     }
 }
@@ -498,6 +524,14 @@ fn is_actionable(node: &roxmltree::Node) -> bool {
 /// its own and is told by its identifier.
 fn is_card(node: &roxmltree::Node) -> bool {
     attribute(node, "identifier").is_some_and(|identifier| identifier.starts_with("card:"))
+}
+
+/// Where the card that lies over this one in the app switcher is.
+fn next_card(node: &roxmltree::Node) -> Option<Bounds> {
+    node.next_siblings()
+        .skip(1)
+        .find(is_card)
+        .and_then(|card| parse_bounds(&card))
 }
 
 /// Every label under `node` that no nested actionable element has claimed.

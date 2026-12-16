@@ -15,6 +15,10 @@ final class Runner: XCTestCase {
     private var keyboardIsUp = false
     private var switcherIsUp = false
     private var problem: String?
+    /// The last screen read, when, and since when it has read the same.
+    private var last = ""
+    private var lastRead = Date.distantPast
+    private var stillSince = Date.distantPast
 
     /// How long to stay up with nobody asking. Longer than a run waits for an
     /// answer to a question, and short enough not to be left behind all day.
@@ -37,7 +41,20 @@ final class Runner: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         let token = try XCTUnwrap(environment["JEV_TOKEN"])
         let port = try XCTUnwrap(environment["JEV_PORT"].flatMap(UInt16.init))
-        let key = environment["JEV_KEY"] ?? ""
+        let about = json([
+            "runner": "dev.jevpilot.runner", "key": environment["JEV_KEY"] ?? "",
+            "simulator": environment["JEV_SIMULATOR"] ?? "",
+        ])
+        // The test must not end by itself: Xcode would then write a result
+        // with every word typed. This file tells jev-pilot's script to end
+        // Xcode instead.
+        defer {
+            if let done = environment["JEV_DONE"] {
+                FileManager.default.createFile(atPath: done, contents: nil)
+                Thread.sleep(forTimeInterval: 5)
+                exit(0)
+            }
+        }
 
         let server = try Server(port: port)
         var lastAsked = Date()
@@ -49,14 +66,18 @@ final class Runner: XCTestCase {
                 continue
             }
             let request = exchange.request
+            // Answered without the token, so that a caller can tell this is
+            // the runner before showing it one.
+            if (request.method, request.path) == ("GET", "/ping") {
+                exchange.reply(200, about)
+                continue
+            }
             if request.token != token {
                 exchange.reply(401, "unauthorized")
                 continue
             }
             lastAsked = Date()
             switch (request.method, request.path) {
-            case ("GET", "/ping"):
-                exchange.reply(200, json(["runner": "dev.jevpilot.runner", "key": key]))
             case ("GET", "/screen"):
                 do {
                     exchange.reply(200, try screen())
@@ -99,15 +120,40 @@ final class Runner: XCTestCase {
             ?? "com.apple.springboard"
     }
 
+    /// The screen, and how long it has been still.
+    ///
+    /// XCTest reports no changes, so that is how long every reading has been
+    /// the same. One that differs after a while of not looking may have been
+    /// still for most of it, so it is read again a moment later.
     private func screen() throws -> String {
+        let unwatched = Date().timeIntervalSince(lastRead) > 1
+        if note(try read()) && unwatched {
+            Thread.sleep(forTimeInterval: 0.2)
+            _ = note(try read())
+        }
+        let still = Int(lastRead.timeIntervalSince(stillSince) * 1000)
+        return "<XCUIElementTypeApplication quiet-ms=\"\(still)\"" + last
+    }
+
+    /// Keep a reading, and say whether it differs from the one before.
+    private func note(_ screen: String) -> Bool {
+        lastRead = Date()
+        if screen == last { return false }
+        last = screen
+        stillSince = lastRead
+        return true
+    }
+
+    /// The screen as XML, from its root's attributes on.
+    private func read() throws -> String {
         front = frontApp()
         // A permission prompt is the home screen's, drawn over the app.
         let alert = springboard.alerts.firstMatch
-        alertIsUp = alert.exists
         var failure: Error?
         // Between two screens there is a moment with no tree to read.
         for _ in 0..<4 {
             do {
+                alertIsUp = alert.exists
                 if alertIsUp {
                     let over = try alert.snapshot()
                     return document(springboard.frame, [over])
@@ -124,7 +170,7 @@ final class Runner: XCTestCase {
     }
 
     private func document(_ frame: CGRect, _ children: [XCUIElementSnapshot]) -> String {
-        var xml = "<XCUIElementTypeApplication"
+        var xml = ""
         attribute("bundle-id", front, &xml)
         box(frame, &xml)
         xml += ">"
@@ -210,7 +256,10 @@ final class Runner: XCTestCase {
         else { return "not an action" }
         let at = point(action["x"] as? Double ?? 0, action["y"] as? Double ?? 0)
         let left = front
-        if command != "apps" { switcherIsUp = command == "app_switcher" }
+        // Moving about in the switcher stays in it.
+        if !["apps", "swipe", "scroll"].contains(command) {
+            switcherIsUp = command == "app_switcher"
+        }
         switch command {
         case "tap": at.tap()
         case "double_tap": at.doubleTap()
@@ -218,7 +267,7 @@ final class Runner: XCTestCase {
         case "swipe": drag(from: action, by: action["direction"] as? String)
         case "scroll": scroll(action["direction"] as? String)
         case "type": return type(action, at)
-        case "submit": app(front).typeText("\n")
+        case "submit": typingInto().typeText("\n")
         case "home": goHome(from: left)
         case "app_switcher":
             let screen = springboard.frame
@@ -287,19 +336,29 @@ final class Runner: XCTestCase {
     /// Put text in the field at a point, in place of what it holds.
     private func type(_ action: [String: Any], _ at: XCUICoordinate) -> String? {
         guard let text = action["text"] as? String else { return "nothing to type" }
-        front = frontApp()
-        let owner = alertIsUp ? springboard : app(front)
+        let owner = typingInto()
         let held = field(at: at.screenPoint, in: owner)
         at.tap()
+        // Typed after a tap that failed, a password would go to whichever
+        // field was chosen before, and that one may show it.
+        if problem != nil { return problem }
         // The field takes focus and the keyboard comes up. With a hardware
         // keyboard connected none does, so this is a wait and not a check.
         _ = owner.keyboards.firstMatch.waitForExistence(timeout: 2)
         if held {
             owner.typeKey("a", modifierFlags: .command)
+            if problem != nil { return problem }
             if text.isEmpty { owner.typeText(XCUIKeyboardKey.delete.rawValue) }
         }
         if !text.isEmpty { owner.typeText(text) }
         return nil
+    }
+
+    /// Who the keyboard belongs to: the app in front, or a prompt over it.
+    private func typingInto() -> XCUIApplication {
+        front = frontApp()
+        alertIsUp = springboard.alerts.firstMatch.exists
+        return alertIsUp ? springboard : app(front)
     }
 
     /// Whether the field at a point holds something.

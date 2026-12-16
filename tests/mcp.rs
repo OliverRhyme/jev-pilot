@@ -890,6 +890,24 @@ fn secret_references_are_passed_on_as_references() {
     assert_eq!(request.keys.as_deref(), Some("secret:dbp/ana/pin"));
 }
 
+/// A Simulator's id reads the same in either case, so either names its run.
+#[test]
+fn a_simulators_run_has_one_name() {
+    use jev_pilot::mcp::{run_key, which_run};
+    let id = "88D6B6ED-EBA6-4BE7-8492-281C193F3045";
+    let request = |device: &str| jev_pilot::cli::RunRequest {
+        device: Some(device.to_owned()),
+        ..jev_pilot::cli::RunRequest::new("Sign in")
+    };
+
+    assert_eq!(run_key(&request(&id.to_lowercase())), id);
+    assert_eq!(
+        which_run(Some(&id.to_lowercase()), &[id]),
+        Ok(id.to_owned())
+    );
+    assert_eq!(run_key(&request("a1b2c3d4")), "a1b2c3d4");
+}
+
 /// A client told iPhones work will hand one over, so it is told which iOS
 /// devices are driven and which are not.
 #[test]

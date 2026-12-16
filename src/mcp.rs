@@ -954,8 +954,9 @@ fn to_value<T: serde::Serialize>(args: &T) -> serde_json::Value {
 /// Returns what to say to the caller when there is no such run, or when there
 /// is more than one and the call did not say which.
 pub fn which_run(asked: Option<&str>, running: &[&str]) -> Result<String, String> {
+    let asked = asked.map(one_name);
     match (asked, running) {
-        (Some(device), _) if running.contains(&device) => Ok(device.to_owned()),
+        (Some(device), _) if running.contains(&&*device) => Ok(device),
         (Some(device), []) => Err(format!("nothing is being driven, so no run on {device}")),
         (Some(device), _) => Err(format!(
             "no run on {device}; these are being driven: {}",
@@ -989,8 +990,18 @@ pub fn run_key(request: &RunRequest) -> String {
         Some(BrowserMode::Fresh { .. }) => "browser:fresh".to_owned(),
         None => request
             .device
-            .clone()
-            .unwrap_or_else(|| UNNAMED_DEVICE.to_owned()),
+            .as_deref()
+            .map_or_else(|| UNNAMED_DEVICE.to_owned(), one_name),
+    }
+}
+
+/// A device's id as its run is known by: a Simulator's reads the same in
+/// either case, and Xcode gives it in capitals.
+fn one_name(device: &str) -> String {
+    if crate::cli::is_simulator_id(device) {
+        device.to_ascii_uppercase()
+    } else {
+        device.to_owned()
     }
 }
 

@@ -113,9 +113,9 @@ screen, and the loop does not know which it is driving.
   `SwitchTab` and `Dialog` are answered with an `Unsupported` error by the phone adapters.
   `Device::perform` returns a `Performed`: `Done`, `Said(words)` (what the device saw the
   command do; the pilot puts it in the next step's previous action and in the transcript) or
-  `Refused(reason)` (a browser refused it at click time: it was never made, so it is neither a
+  `Refused(reason)` (a browser refused it at click time, say: it was never made, so it is neither a
   repeat nor an action taken). A refusal is an outcome and the run goes on; an error ends it.
-  Phones always answer `Done`. `BrowserDevice` builds the value from the engine's own
+  `AdbDevice` always answers `Done`; a Simulator can refuse a gesture XCTest could not make. `BrowserDevice` builds the value from the engine's own
   `outcome()`/`refused()` straight after the command, and a refusal wins over a navigation.
   `adb.rs` builds `adb` invocations as pure argument vectors (remote shell quoting, the ASCII
   limit of `input text`), and `AdbDevice<H: Host = Machine>` runs them through `host::Host`: run
@@ -276,8 +276,8 @@ must never happen silently.
 
 An Xcode project with one UI test, `Runner.testServe`, which answers `/ping`, `/screen`, `/action`
 and `/quit` on loopback until it has been idle for ten minutes. There is nothing to build or commit
-but its source: a change to it changes the key, and the next use builds it again. CI does not compile
-it, so try a change on a Mac with `cargo run -- observe` and a Simulator running. A new file there
+but its source: a change to it changes the key, and the next use builds it again. CI builds
+it and reads one screen with it; try a change to a gesture on a Mac, with a Simulator running. A new file there
 also goes in `SOURCES` in `src/device/simulator.rs`.
 
 ## Conventions

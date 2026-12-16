@@ -49,9 +49,12 @@ impl fmt::Display for Unreachable {
 
 impl core::error::Error for Unreachable {}
 
-/// Make the request, and read the answer to its end.
+/// Make the request, and read the answer to its end, giving up after `limit`.
 #[cfg(feature = "http")]
-pub(super) fn ask(request: &Request<'_>) -> Result<Reply, Unreachable> {
+pub(super) fn ask(
+    request: &Request<'_>,
+    limit: Option<core::time::Duration>,
+) -> Result<Reply, Unreachable> {
     use crate::device::helper::TOKEN_HEADER;
 
     let unreachable = |error: ureq::Error| Unreachable(error.to_string().into_boxed_str());
@@ -60,6 +63,7 @@ pub(super) fn ask(request: &Request<'_>) -> Result<Reply, Unreachable> {
             let mut get = ureq::get(request.url)
                 .config()
                 .http_status_as_error(false)
+                .timeout_global(limit)
                 .build();
             if let Some(token) = request.token {
                 get = get.header(TOKEN_HEADER, token);
@@ -70,6 +74,7 @@ pub(super) fn ask(request: &Request<'_>) -> Result<Reply, Unreachable> {
             let mut post = ureq::post(request.url)
                 .config()
                 .http_status_as_error(false)
+                .timeout_global(limit)
                 .build()
                 .header("Content-Type", "application/json");
             if let Some(token) = request.token {
@@ -86,7 +91,10 @@ pub(super) fn ask(request: &Request<'_>) -> Result<Reply, Unreachable> {
 
 /// Without a transport nothing answers.
 #[cfg(not(feature = "http"))]
-pub(super) fn ask(_request: &Request<'_>) -> Result<Reply, Unreachable> {
+pub(super) fn ask(
+    _request: &Request<'_>,
+    _limit: Option<core::time::Duration>,
+) -> Result<Reply, Unreachable> {
     Err(Unreachable(
         "built without the http feature, so the helper cannot be reached".into(),
     ))

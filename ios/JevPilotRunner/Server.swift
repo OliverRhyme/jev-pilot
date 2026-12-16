@@ -96,7 +96,11 @@ final class Server {
                     guard let colon = line.firstIndex(of: ":") else { continue }
                     let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
                     switch line[..<colon].lowercased() {
-                    case "content-length": length = Int(value) ?? 0
+                    case "content-length":
+                        guard let given = Int(value), (0...1_048_576).contains(given) else {
+                            return nil
+                        }
+                        length = given
                     case "x-jev-token": request.token = value
                     default: break
                     }

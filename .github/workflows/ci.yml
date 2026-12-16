@@ -93,6 +93,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --lib --no-default-features --features extension
 
+  # The iOS runner is Swift that only Xcode can check. `observe` builds it,
+  # starts it on a Simulator and reads a screen, with whatever Xcode and iOS
+  # the machine has.
+  ios:
+    name: iOS Simulator
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build
+      - name: Start a Simulator
+        run: |
+          xcodebuild -version
+          id=$(xcrun simctl list devices available -j | jq -r '
+            [.devices | to_entries[] | select(.key | contains(".iOS-")) | .value[]
+             | select(.name | startswith("iPhone"))] | last | .udid')
+          xcrun simctl list devices | grep "$id"
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl launch "$id" com.apple.Preferences
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+      - name: Read its screen
+        run: |
+          target/debug/jev-pilot devices | tee /dev/stderr | grep "$SIMULATOR  iOS Simulator"
+          target/debug/jev-pilot observe | tee observed.txt
+          grep 'app     : com.apple.Preferences' observed.txt
+          grep 'General' observed.txt
+          grep 'quiet   : [0-9]' observed.txt
+      - name: What the runner said
+        if: failure()
+        run: cat ~/Library/Caches/jev-pilot/ios/*.log
+
   # The Chrome extension is plain ES modules tested with Node's own runner, no
   # packages; it replays the same recorded conversations the Rust tests do.
   extension-js:

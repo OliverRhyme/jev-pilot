@@ -370,7 +370,14 @@ fn manage_helper(named: Option<&str>, install: bool) -> Result<(), Box<dyn core:
     // phone has a helper.
     let chosen = match named {
         Some(_) => choose_device(named)?,
-        None => choose(attached()?)?,
+        None => match attached()? {
+            none if none.is_empty() => {
+                return Err(
+                    "no Android device attached and authorised; check `adb devices`".into(),
+                );
+            }
+            phones => choose(phones)?,
+        },
     };
     let Attached::Android { serial } = chosen else {
         return Err("the helper is an Android app".into());
