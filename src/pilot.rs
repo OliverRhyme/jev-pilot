@@ -323,6 +323,21 @@ pub enum Ending {
     },
 }
 
+/// How far a run got with the keys it was given to press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysEntered {
+    /// How many are in, on the keypad last seen.
+    pub entered: usize,
+    /// How many there are.
+    pub of: usize,
+}
+
+impl fmt::Display for KeysEntered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} of {} keys entered", self.entered, self.of)
+    }
+}
+
 /// A run could not be carried out.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -570,6 +585,8 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     observer: Option<Observer<'p>>,
     /// What the last run sent to the device from its steps.
     acted: u32,
+    /// How many keys are in on the keypad the last run last saw.
+    keys_in: usize,
     /// The goal's steps in order, when the caller gave them.
     plan: Vec<Box<str>>,
     /// Keys to press in order on a keypad, one per label.
@@ -616,6 +633,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             app: self.app,
             observer: self.observer,
             acted: self.acted,
+            keys_in: self.keys_in,
             plan: self.plan,
             keys: self.keys,
             supplied: self.supplied,
@@ -647,6 +665,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             app: self.app,
             observer: self.observer,
             acted: self.acted,
+            keys_in: self.keys_in,
             plan: self.plan,
             keys: self.keys,
             supplied: self.supplied,
@@ -678,6 +697,7 @@ impl<D: Device, J: Judge> Pilot<'_, D, J, Halt, Mute> {
             app: None,
             observer: None,
             acted: 0,
+            keys_in: 0,
             plan: Vec::new(),
             keys: Zeroizing::new(Vec::new()),
             supplied: Vec::new(),
@@ -882,6 +902,20 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     #[must_use]
     pub const fn actions_taken(&self) -> u32 {
         self.acted
+    }
+
+    /// How many of the keys it was given the last run got in, on the keypad it
+    /// saw last.
+    ///
+    /// `None` when there were none to press, and when they were a secret that
+    /// was never looked up because no pad of digits was shown. A pad that
+    /// comes back counts from nothing, as a PIN asked for twice does.
+    #[must_use]
+    pub fn keys_entered(&self) -> Option<KeysEntered> {
+        (!self.keys.is_empty()).then(|| KeysEntered {
+            entered: self.keys_in,
+            of: self.keys.len(),
+        })
     }
 
     /// The device being driven.
@@ -1149,6 +1183,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         &self,
         outcome: Outcome,
         blind: bool,
+        keys_due: Option<KeysEntered>,
         answers: &StepAnswers,
     ) -> Option<String> {
         if outcome != Outcome::Achieved {
@@ -1160,6 +1195,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                  to have judged it against"
                     .to_owned(),
             );
+        }
+        if let Some(so_far) = keys_due {
+            return Some(format!(
+                "Declared the goal done, but that was rejected: {so_far}, and the keypad \
+                 is waiting for the rest"
+            ));
         }
         answers.unmet(&self.criteria, self.certainty).map(|unmet| {
             format!("Declared the goal done, but that was rejected: {unmet:?} was not true")
@@ -1388,6 +1429,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     #[allow(clippy::too_many_lines)]
     pub fn pursue(&mut self, goal: &str) -> RunResult<D, J, X, C> {
         self.acted = 0;
+        self.keys_in = 0;
         match &self.secret_keys {
             Some(Err(bad)) => return Err(RunError::Secret(TypingError::BadReference(bad.clone()))),
             // Looked up afresh each run: a provider's value may have changed.
@@ -1441,6 +1483,16 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     .map_err(RunError::Device)?;
                 snapshot = self.device.observe().map_err(RunError::Device)?;
             }
+            // A keypad part way through its keys that is not on screen may be
+            // between two drawings of itself, so it is looked for twice
+            // before it is believed gone.
+            let part_way = (1..self.keys.len()).contains(&memory.entered());
+            if part_way && !shows_every_key(&snapshot, &self.keys) {
+                self.device
+                    .perform(&Command::Settle)
+                    .map_err(RunError::Device)?;
+                snapshot = self.device.observe().map_err(RunError::Device)?;
+            }
             timing.read_ms = elapsed_ms(timing.began);
             if origin.is_none()
                 && let Some(app) = snapshot.app()
@@ -1473,7 +1525,25 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     .keys
                     .iter()
                     .all(|key| catalog.rows().any(|(_, text)| text.trim() == &**key));
-            let arrival = memory.arrive(snapshot.place(), keypad_here);
+            let on_pad = KeysEntered {
+                entered: memory.entered(),
+                of: self.keys.len(),
+            };
+            // A blank screen says nothing about where the keypad is, so a
+            // sequence part way through keeps its count across one.
+            let keypad_hidden = part_way && snapshot.is_empty();
+            let left_early = part_way && !keypad_here && !keypad_hidden;
+            let arrival = memory.arrive(snapshot.place(), keypad_here || keypad_hidden);
+            if keypad_here {
+                self.keys_in = on_pad.entered;
+            }
+            // While the keypad waits for more keys the goal is not met,
+            // whatever is judged of the screen. Measured on a six-digit PIN
+            // pad, with a claim that could be read as true while the pad was
+            // open: one run ended achieved with one key in, another with
+            // three. Code counts the keys, so it knows this for certain.
+            let keys_due = (keypad_here && on_pad.entered < on_pad.of).then_some(on_pad);
+            let keys_unfinished = left_early || keys_due.is_some();
             // Copied rather than borrowed: this step's own action joins the
             // history below, and what was shown to the judge is what the
             // escalation and the report must show too.
@@ -1585,12 +1655,23 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // is not a link at 0.93, again and again, and ended for going in
             // circles when a second opinion could have picked a real result.
             //
-            // A confident verdict still stands; anything else from a run that
+            // A confident verdict still stands, unless it is one that will be
+            // refused for the keys still due; anything else from a run that
             // is getting nowhere goes to the second opinion.
             if let Some(repeated) = arrival.stuck
-                && !matches!(decided, Ok(Decision::Ready(Act::Finish(_))))
+                && !matches!(decided, Ok(Decision::Ready(Act::Finish(outcome)))
+                    if outcome != Outcome::Achieved || keys_due.is_none())
             {
                 decided = Err(Indecision::NoProgress { repeated });
+            }
+            // A keypad gone before its last key took fewer keys than it was
+            // to be given, or was left or closed. Which of those it was, and
+            // what it means for the goal, the next screen cannot say.
+            if left_early {
+                decided = Err(Indecision::KeysUnfinished {
+                    entered: on_pad.entered,
+                    of: on_pad.of,
+                });
             }
 
             if answers.is_error_screen.noul > self.certainty {
@@ -1605,6 +1686,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             let reached = answers.goal_met.progress();
 
             if !blind
+                && !keys_unfinished
                 && reached == Progress::Achieved
                 && let Some(unmet) = answers.unmet(&self.criteria, self.certainty)
             {
@@ -1615,7 +1697,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 self.report(&told, &timing, None, false);
                 continue;
             }
-            if !blind && reached == Progress::Achieved {
+            if !blind && !keys_unfinished && reached == Progress::Achieved {
                 self.report(&told, &timing, None, false);
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
@@ -1643,6 +1725,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // that already satisfies the criteria is where the run should
             // stop, as for "make sure Wi-Fi is on".
             if !blind
+                && !keys_unfinished
                 && !self.criteria.is_empty()
                 && (self.plan.is_empty() || self.acted > 0)
                 && answers.unmet(&self.criteria, self.certainty).is_none()
@@ -1658,7 +1741,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 let achieved =
                     matches!(decided, Ok(Decision::Ready(Act::Finish(Outcome::Achieved))))
                         && self
-                            .refuse_verdict(Outcome::Achieved, blind, &answers)
+                            .refuse_verdict(Outcome::Achieved, blind, keys_due, &answers)
                             .is_none();
                 self.report(&told, &timing, None, false);
                 return Ok(if achieved {
@@ -1830,7 +1913,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 // verdict touches nothing, so there is no settle to wait for
                 // and nothing to be learned by reporting it later.
                 self.report(&told, &timing, Some(&act), true);
-                match self.refuse_verdict(outcome, blind, &answers) {
+                match self.refuse_verdict(outcome, blind, keys_due, &answers) {
                     Some(reason) => {
                         memory.end(Ended::VerdictRefused(&reason));
                         continue;
@@ -1989,6 +2072,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         said: self.outcome.as_deref(),
                         key,
                     });
+                    if keypad_here {
+                        self.keys_in = memory.entered();
+                    }
                     refused
                 }
                 Reached::Nothing => {
@@ -2197,6 +2283,15 @@ fn sequence_on(keys: &[String], entered: usize, catalog: &Catalog) -> Option<ser
             "entered_so_far": entered,
             "next_key": next,
         })
+    })
+}
+
+/// Whether a screen has a row for every key of a sequence.
+fn shows_every_key(snapshot: &Snapshot, keys: &[String]) -> bool {
+    keys.iter().all(|key| {
+        snapshot
+            .refs()
+            .any(|(_, element)| element.describe().trim() == key)
     })
 }
 

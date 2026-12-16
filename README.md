@@ -415,7 +415,7 @@ does by watching it:
 | `ask.json` | the run | the question it is waiting on; there only while it waits |
 | `answer.json` | the answerer | the answer, as `answer_run` takes it |
 | `steps.jsonl` | the run | one JSON line per step taken |
-| `ending.json` | the run | written once at the end: `ending`, `actions` and sometimes `note`, or `failed` with the reason a run could not go on |
+| `ending.json` | the run | written once at the end: `ending`, `actions`, `keys` (how many of the keys it was given went in: `entered` and `of`) when it was given any, and sometimes `note`, or `failed` with the reason a run could not go on |
 
 A run starts its desk empty, so nothing an earlier run left there passes for
 its own. These names and shapes are kept as they are: files may be added beside
@@ -461,6 +461,12 @@ chose next, except that a run given a plan (`following`, or `--then`) must first
 have done something, because criteria that held before any of the plan's work
 was done (a star button reading "Star" before a star-then-unstar) say nothing
 about it.
+
+A run given keys to press (`entering_keys`, or `--keys`) is not finished while
+the keypad is waiting for more of them, whatever the criteria or the model say:
+the run counts the keys itself. A keypad that goes away part way through is an
+impasse, put to whoever is there and otherwise the end of the run, and the
+ending says how many keys went in.
 
 **Write one claim per criterion.** Bundling them reads naturally and fails.
 Against a real player screen, `"A full-length video is playing, not a Short and

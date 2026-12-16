@@ -145,7 +145,9 @@ pub struct StartArgs {
     /// Keys to press in order on a keypad, such as a PIN ("246810"). The run
     /// keeps count of what it has pressed and names the next key, rather than
     /// leaving the model to count. A PIN kept in the Keychain is given as
-    /// `secret:<name>`, and its keys are then never named to anyone.
+    /// `secret:<name>`, and its keys are then never named to anyone. The
+    /// run does not finish while the keypad waits for more of them, and its
+    /// ending says how many went in.
     pub keys: Option<String>,
     /// How many steps before giving up.
     pub steps: Option<u32>,

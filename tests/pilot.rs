@@ -1545,6 +1545,7 @@ fn a_run_entering_keys_is_told_which_key_comes_next() {
         turns: std::cell::RefCell::new(vec![
             answer("tap", Some("A3"), 0.99, 0.02),
             answer("tap", Some("A5"), 0.99, 0.02),
+            answer("tap", Some("A7"), 0.99, 0.02),
             answer("done", None, 0.99, 0.97),
         ]),
     };

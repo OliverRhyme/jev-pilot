@@ -515,6 +515,7 @@ fn a_run_that_ends_leaves_its_ending_on_the_desk() {
     desk.close(&Closing::Ended {
         ending: &Ending::OutOfSteps { limit: 3 },
         actions: 2,
+        keys: None,
     });
 
     let ending: serde_json::Value =
@@ -524,6 +525,33 @@ fn a_run_that_ends_leaves_its_ending_on_the_desk() {
     assert_eq!(ending["actions"], 2);
     assert!(ending.get("note").is_none(), "{ending}");
     assert!(!dir.join("ask.json").exists(), "the question it left");
+}
+
+/// A run given keys to press says how many went in, for whatever started it
+/// to check, in the record and to a reader alike.
+#[test]
+fn an_ending_says_how_many_keys_went_in() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+    use jev_pilot::pilot::{Ending, KeysEntered};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-close-keys");
+    let attendant = Attendant::fresh(dir).expect("a desk");
+    let (dir, _sender, desk) = desk("jev-pilot-test-desk-close-keys");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 3 },
+        actions: 3,
+        keys: Some(KeysEntered { entered: 3, of: 6 }),
+    });
+
+    let ending: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("an ending"))
+            .expect("JSON");
+    assert_eq!(ending["keys"], serde_json::json!({ "entered": 3, "of": 6 }));
+    let DeskState::Over(said) = attendant.standing() else {
+        panic!("the run is over");
+    };
+    assert!(said.contains("keys   : 3 of 6 entered"), "{said}");
 }
 
 /// A goal met before anything was done is often a stale screen left by an
@@ -539,6 +567,7 @@ fn an_ending_with_nothing_done_says_so() {
     desk.close(&Closing::Ended {
         ending: &Ending::Finished(Outcome::Achieved),
         actions: 0,
+        keys: None,
     });
 
     let ending: serde_json::Value =
@@ -717,6 +746,7 @@ fn an_ended_run_is_over_with_its_ending_and_its_steps() {
     desk.close(&Closing::Ended {
         ending: &Ending::OutOfSteps { limit: 1 },
         actions: 1,
+        keys: None,
     });
 
     let DeskState::Over(how) = attendant.standing() else {
