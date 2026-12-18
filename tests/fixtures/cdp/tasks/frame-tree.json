@@ -1,0 +1,21 @@
+{
+ "frameTree": {
+  "frame": {
+   "id": "E58C723967D97170299B599815933FF6",
+   "loaderId": "E05D472C67FF638A8F478F968BBEB4B9",
+   "url": "http://127.0.0.1:40831/tasks",
+   "domainAndRegistry": "",
+   "securityOrigin": "http://127.0.0.1:40831",
+   "securityOriginDetails": {
+    "isLocalhost": true
+   },
+   "mimeType": "text/html",
+   "adFrameStatus": {
+    "adFrameType": "none"
+   },
+   "secureContextType": "SecureLocalhost",
+   "crossOriginIsolatedContextType": "NotIsolated",
+   "gatedAPIFeatures": []
+  }
+ }
+}

@@ -636,6 +636,11 @@ struct Ancestor {
     /// Whether text can be typed into it, which makes the text below it the
     /// field's value rather than words of the page.
     editable: bool,
+    /// Whether its name is said where it stands: a heading's is the page's
+    /// words, and a control's is its row's label. A table cell or a row is
+    /// named after the text inside it too, but nothing says that name, so the
+    /// text below it is the only copy of the words.
+    says: bool,
     position: usize,
     /// The sort path of the dialog this is, when it is one.
     dialog: Option<Vec<(i64, usize)>>,
@@ -813,6 +818,7 @@ fn read_frame(
         position += 1;
         let role_name = role(node);
         let mut name = text(node.name.as_ref());
+        let mut says = false;
 
         if !node.ignored
             && let Some(p) = consider(
@@ -829,6 +835,10 @@ fn read_frame(
             // A name filled in from the node's words counts as its name for
             // the text below it, which is then not repeated.
             name.clone_from(&p.node.name);
+            says = role_name == "heading"
+                || p.node.clickable
+                || p.node.states.focusable
+                || KEPT_ROLES.contains(&role_name);
             placed.push(p);
         }
         if role_name == "heading" && !name.is_empty() {
@@ -849,6 +859,7 @@ fn read_frame(
             role: role_name.into(),
             name,
             editable: states(node).editable,
+            says,
             position,
             dialog,
         });
@@ -976,7 +987,7 @@ fn consider(
         if name.is_empty()
             || ancestors
                 .iter()
-                .any(|a| a.editable || a.name.contains(&*name))
+                .any(|a| a.editable || (a.says && a.name.contains(&*name)))
         {
             return None;
         }

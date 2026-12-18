@@ -431,7 +431,10 @@ impl<'a> Page<'a> {
     ///
     /// Four or more are left identical on purpose: giving twenty "About this
     /// result" rows distinct context would put them all back into the choice,
-    /// when the catalog drops them as page furniture.
+    /// when the catalog drops them as page furniture. Rows on the rows of a
+    /// table are the exception: a form on every row is not furniture, and the
+    /// other cells of its row (the item's ID and title) say which item it is
+    /// for, however many there are.
     fn with_context(&self, mut kept: Vec<Candidate<'a>>) -> Vec<Candidate<'a>> {
         let mut groups: HashMap<(String, String), usize> = HashMap::new();
         for row in &kept {
@@ -441,9 +444,14 @@ impl<'a> Page<'a> {
         }
         for row in &mut kept {
             let alike = groups[&(lower(row.role), row.label.clone())];
-            if (2..=MOST_LOOK_ALIKES).contains(&alike)
-                && let Some(context) = self.context_of(row)
-            {
+            let context = match alike {
+                0 | 1 => None,
+                2..=MOST_LOOK_ALIKES => self.context_of(row),
+                _ => self
+                    .row_cells_of(row)
+                    .map(|cells| clip(&cells, CONTEXT_CHARS)),
+            };
+            if let Some(context) = context {
                 row.detail = Some(match row.detail.take() {
                     Some(detail) => format!("{detail}, in {context}"),
                     None => format!("in {context}"),
@@ -459,9 +467,17 @@ impl<'a> Page<'a> {
         kept
     }
 
-    /// The nearest heading or landmark the row sits under, or else the words
-    /// of the smallest list item, row or group around it.
+    /// The other cells of the table row it sits on, or else the nearest
+    /// heading or landmark the row sits under, or else the words of the
+    /// smallest list item, row or group around it.
+    ///
+    /// A table row comes first because it is the tightest grouping there is:
+    /// a form on every row of a table sits under the same heading, and only
+    /// the row's own cells (the item's ID and title) tell the forms apart.
     fn context_of(&self, row: &Candidate<'_>) -> Option<String> {
+        if let Some(cells) = self.row_cells_of(row) {
+            return Some(clip(&cells, CONTEXT_CHARS));
+        }
         if let Some(context) = row
             .node
             .context
@@ -482,6 +498,47 @@ impl<'a> Page<'a> {
             .filter(|(_, b)| contains(*b, around))
             .min_by(|(_, a), (_, b)| (a.width * a.height).total_cmp(&(b.width * b.height)))
             .map(|(node, _)| clip(&squash(&node.name), CONTEXT_CHARS))
+    }
+
+    /// The words of the other cells on the table row a row sits on, left to
+    /// right, when it sits in a cell.
+    ///
+    /// Chrome names a row after its cells only sometimes, and an unnamed row
+    /// is not in the read, so the row is found by its cells' boxes: the cells
+    /// level with the smallest cell around the row.
+    fn row_cells_of(&self, row: &Candidate<'_>) -> Option<String> {
+        let around = row.bounds;
+        let cells: Vec<(&PageNode, PageBox)> = self
+            .read
+            .nodes
+            .iter()
+            .filter(|node| node.frame == row.node.frame && node.key != *row.key)
+            .filter(|node| {
+                matches!(
+                    lower(&node.role).as_str(),
+                    "cell" | "gridcell" | "rowheader"
+                )
+            })
+            .filter_map(|node| node.bounds.map(|b| (node, b)))
+            .collect();
+        let (_, home) = cells
+            .iter()
+            .filter(|(_, b)| contains(*b, around))
+            .min_by(|(_, a), (_, b)| (a.width * a.height).total_cmp(&(b.width * b.height)))?;
+        let middle = |b: &PageBox| b.y + b.height / 2.0;
+        let level = |b: &PageBox| {
+            (home.y..=home.y + home.height).contains(&middle(b))
+                && (b.y..=b.y + b.height).contains(&middle(home))
+        };
+        let mut others: Vec<(f64, String)> = cells
+            .iter()
+            .filter(|(_, b)| !contains(*b, around) && level(b))
+            .map(|(node, b)| (b.x, squash(&node.name)))
+            .filter(|(_, words)| !words.is_empty())
+            .collect();
+        others.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+        let words: Vec<String> = others.into_iter().map(|(_, words)| words).collect();
+        (!words.is_empty()).then(|| words.join(" "))
     }
 
     /// What the screen says: the words in view that no row already carries, an
@@ -505,7 +562,7 @@ impl<'a> Page<'a> {
             .filter(|(_, node)| TEXT_ROLES.contains(&lower(&node.role).as_str()))
             .filter_map(|(index, node)| Some((index, node.bounds?, squash(&node.name))))
             .filter(|(index, bounds, text)| {
-                !text.is_empty()
+                !separator_only(text)
                     && self.zone_of(*bounds).0 == Some(Zone::Screen)
                     && self.in_scope(*index, *bounds)
                     && !spoken.iter().any(|label| label.contains(text.as_str()))
@@ -532,6 +589,21 @@ impl<'a> Page<'a> {
         }
         notices
     }
+}
+
+/// Whether text holds nothing but separators: the `·` or `|` between links
+/// says nothing about the page. An ellipsis is not one, because the pilot
+/// reads it as the page still at work, and neither is a symbol such as `✓`,
+/// which can be all a cell says.
+fn separator_only(text: &str) -> bool {
+    text.chars().all(|c| {
+        c.is_whitespace()
+            || c.is_ascii_punctuation()
+            || matches!(
+                c,
+                '·' | '•' | '∙' | '‧' | '–' | '—' | '›' | '‹' | '»' | '«' | '¦'
+            )
+    })
 }
 
 /// A clickable that only wraps one other row is that row, seen from outside.
