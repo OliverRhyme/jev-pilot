@@ -25,7 +25,8 @@ use std::time::Duration;
 
 use crate::act::Operation;
 use crate::judgment::Confidence;
-use crate::pilot::{Ending, Impasse, KeysEntered, Resolution, StepReport, Writing};
+use crate::pilot::{Ending, Impasse, KeysEntered, Resolution, Spent, StepReport, Writing};
+use crate::snapshot::Element;
 
 /// Where a question goes, and where an answer may come from.
 ///
@@ -98,17 +99,15 @@ impl Desk {
         })
     }
 
-    /// Text supplied for a field, matched by name.
+    /// Text supplied for a field, matched by name among the fields on screen.
     ///
-    /// Contains rather than equals: a field is named by whatever the screen
-    /// calls it, which is a hint, a label or a caption, and rarely the short
-    /// name a caller would type. Case is ignored for the same reason.
+    /// [`key_for`] says which key names the field.
     #[must_use]
-    pub fn supplied(&self, field: &str) -> Option<&str> {
-        let field = field.to_lowercase();
+    pub fn supplied(&self, field: &Element, fields: &[&Element]) -> Option<&str> {
+        let key = key_for(self.texts.iter().map(|(name, _)| &**name), field, fields)?;
         self.texts
             .iter()
-            .find(|(name, _)| field.contains(&name.to_lowercase()))
+            .find(|(name, _)| &**name == key)
             .map(|(_, text)| &**text)
     }
 
@@ -244,7 +243,7 @@ impl Desk {
         if let Some(text) = self.given.borrow_mut().take() {
             return Ok(text);
         }
-        if let Some(text) = self.supplied(&request.field.describe()) {
+        if let Some(text) = self.supplied(request.field, request.fields) {
             println!(
                 "\n  \u{2500}\u{2500} step {}: typing the text given for {}",
                 request.step,
@@ -252,8 +251,11 @@ impl Desk {
             );
             return Ok(text.into());
         }
+        let number = request.number.map_or_else(String::new, |n| {
+            format!(" (field {n} of the fields offered)")
+        });
         let prompt = format!(
-            "\n  \u{2500}\u{2500} step {}: what should go in {}?\n     goal: {}\n     text: ",
+            "\n  \u{2500}\u{2500} step {}: what should go in {}{number}?\n     goal: {}\n     text: ",
             request.step,
             request.field.describe(),
             request.goal,
@@ -264,6 +266,10 @@ impl Desk {
                 "step": request.step,
                 "goal": request.goal,
                 "field": request.field.describe(),
+                // Two fields can read the same, so the field is also named by
+                // where it comes among them; the words go into it alone.
+                "field_number": request.number,
+                "fields": request.offered,
                 "previous_action": request.previous,
                 "rows": request.rows,
             }),
@@ -347,6 +353,7 @@ impl Desk {
                 ending,
                 actions,
                 keys,
+                spent,
             } => {
                 let mut record = serde_json::json!({
                     "ending": format!("{ending:?}"),
@@ -354,6 +361,20 @@ impl Desk {
                 });
                 if let Some(keys) = keys {
                     record["keys"] = serde_json::json!({ "entered": keys.entered, "of": keys.of });
+                }
+                // Only when the goal was not reached: that is when how the
+                // steps went, and what still failed, is the question asked.
+                if let Some(spent) = spent
+                    && !matches!(ending, Ending::Finished(crate::act::Outcome::Achieved))
+                {
+                    record["spent"] = serde_json::json!({
+                        "steps": spent.steps,
+                        "waits": spent.waits,
+                        "verdicts_refused": spent.verdicts_refused,
+                    });
+                    if !spent.unmet.is_empty() {
+                        record["unmet"] = serde_json::json!(spent.unmet);
+                    }
                 }
                 if let Some(note) = how.note() {
                     record["note"] = note.into();
@@ -388,6 +409,9 @@ pub enum Closing<'a> {
         actions: u32,
         /// How many of the keys it was given went in, when it was given any.
         keys: Option<KeysEntered>,
+        /// How its steps went, when the run kept count; written only for a
+        /// run that did not reach its goal.
+        spent: Option<&'a Spent>,
     },
     /// The run could not be carried on, for this reason.
     ///
@@ -403,11 +427,13 @@ impl core::fmt::Debug for Closing<'_> {
                 ending,
                 actions,
                 keys,
+                spent,
             } => f
                 .debug_struct("Ended")
                 .field("ending", ending)
                 .field("actions", actions)
                 .field("keys", keys)
+                .field("spent", spent)
                 .finish(),
             Self::Failed(why) => f.debug_tuple("Failed").field(&why.to_string()).finish(),
         }
@@ -515,12 +541,43 @@ impl Attendant {
             ("ending", "ending : "),
             ("actions", "actions: "),
             ("keys", "keys   : "),
+            ("spent", "spent  : "),
+            ("unmet", "unmet  : "),
             ("note", "note   : "),
             ("failed", "failed : "),
         ] {
             match record.get(key) {
                 Some(serde_json::Value::String(text)) => {
                     let _ = writeln!(said, "{label}{text}");
+                }
+                Some(serde_json::Value::Object(count)) if key == "spent" => {
+                    let number = |name| {
+                        count
+                            .get(name)
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default()
+                    };
+                    let plural = |n: u64, one: &str, many: &str| {
+                        format!("{n} {}", if n == 1 { one } else { many })
+                    };
+                    let _ = writeln!(
+                        said,
+                        "{label}{}: {} waited, {}",
+                        plural(number("steps"), "step", "steps"),
+                        number("waits"),
+                        plural(
+                            number("verdicts_refused"),
+                            "verdict refused",
+                            "verdicts refused"
+                        ),
+                    );
+                }
+                Some(serde_json::Value::Array(claims)) if key == "unmet" => {
+                    let claims: Vec<&str> = claims
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect();
+                    let _ = writeln!(said, "{label}{}", claims.join(" / "));
                 }
                 Some(serde_json::Value::Object(count)) if key == "keys" => {
                     let number = |name| count.get(name).and_then(serde_json::Value::as_u64);
@@ -638,6 +695,49 @@ pub fn resolve_json(value: &serde_json::Value) -> Option<Resolution> {
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| usize::try_from(n).ok()),
     })
+}
+
+/// Which of the caller's keys names a field, among the fields on screen.
+///
+/// Contains rather than equals, ignoring case: a field is named by whatever
+/// the screen calls it, which is a hint, a label or a caption, and rarely the
+/// short name a caller would type ("account number" for "RBGI Account
+/// Number").
+///
+/// The field's own label comes first, and what is said about where it is
+/// (`in Record a decision`) only when no label on screen holds the key: a
+/// key matched against the whole description typed "Decision"'s words into
+/// the Why field under a heading that said "Record a decision". A key that is
+/// exactly one field's label is that field's, and no other field's whose label
+/// merely holds it, so "Decision" is not also "Supersedes (a decision ID)".
+/// Of several keys that fit, the longest wins, being the most specific.
+pub fn key_for<'k, I>(keys: I, field: &Element, fields: &[&Element]) -> Option<&'k str>
+where
+    I: IntoIterator<Item = &'k str>,
+    I::IntoIter: Clone,
+{
+    let keys = keys.into_iter();
+    let lower = |text: &str| text.trim().to_lowercase();
+    let label = lower(&field.label);
+    let labels: Vec<String> = fields.iter().map(|f| lower(&f.label)).collect();
+    if let Some(key) = keys.clone().find(|key| lower(key) == label) {
+        return Some(key);
+    }
+    let longest = |found: &mut dyn Iterator<Item = &'k str>| {
+        found.max_by_key(|key| lower(key).chars().count())
+    };
+    let in_label = longest(&mut keys.clone().filter(|key| {
+        let key = lower(key);
+        !key.is_empty() && label.contains(&key) && !labels.contains(&key)
+    }));
+    if in_label.is_some() {
+        return in_label;
+    }
+    let described = field.describe().to_lowercase();
+    longest(&mut keys.filter(|key| {
+        let key = lower(key);
+        !key.is_empty() && described.contains(&key) && !labels.iter().any(|l| l.contains(&key))
+    }))
 }
 
 /// How long a question waits for an answer before the run gives up.

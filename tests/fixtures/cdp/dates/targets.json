@@ -1,0 +1,22 @@
+{
+ "targetInfos": [
+  {
+   "targetId": "026C2F5FECDFFA9E0AE0DF12A3DFDAA7",
+   "type": "page",
+   "title": "Grant",
+   "url": "http://127.0.0.1:45623/grant",
+   "attached": true,
+   "canAccessOpener": false,
+   "browserContextId": "967E4604D93E1BEDC78618C01BC8E0F9"
+  },
+  {
+   "targetId": "3DA9A52106A84183DA9675C6D26E5EDC",
+   "type": "page",
+   "title": "about:blank",
+   "url": "about:blank",
+   "attached": false,
+   "canAccessOpener": false,
+   "browserContextId": "967E4604D93E1BEDC78618C01BC8E0F9"
+  }
+ ]
+}

@@ -11,7 +11,9 @@
 //! Chrome update could change their shape; every shape this crate relies on is
 //! read in this one module, against fixtures recorded from a real browser.
 
-use crate::platform::page::{Checked, NodeStates, PageBox, PageNode, PageRead, PageTab, Viewport};
+use crate::platform::page::{
+    Checked, DATE_ROLES, NodeStates, PageBox, PageNode, PageRead, PageTab, Viewport,
+};
 use crate::snapshot::{NodeKey, TabKey};
 use serde::Deserialize;
 use serde_json::Value;
@@ -486,6 +488,11 @@ const KEPT_ROLES: &[&str] = &[
     "Iframe",
 ];
 
+/// A table's cells and headers, kept even with no name so that a control in
+/// a table can be placed in its cell, its row and its column. Unlike the
+/// roles above, nothing says their names: a cell is named after its text.
+const TABLE_ROLES: &[&str] = &["cell", "gridcell", "rowheader", "columnheader"];
+
 /// Roles that are never a node of their own.
 const DROPPED_ROLES: &[&str] = &[
     "RootWebArea",
@@ -520,13 +527,19 @@ fn text(value: Option<&AxValue>) -> Box<str> {
 }
 
 fn states(node: &AxNode) -> NodeStates {
-    let mut states = NodeStates::default();
+    // Chrome marks a date or time input as settable but not editable, and
+    // draws its value as segments of text inside it. It takes a value all the
+    // same, so it is a field, and the text inside it is what it holds.
+    let mut states = NodeStates {
+        editable: DATE_ROLES.contains(&role(node)),
+        ..NodeStates::default()
+    };
     for property in &node.properties {
         let v = &property.value.value;
         let on = v.as_bool().unwrap_or(false);
         match property.name.as_str() {
             "focusable" => states.focusable = on,
-            "editable" => states.editable = v.as_str().is_some_and(|s| !s.is_empty()),
+            "editable" => states.editable |= v.as_str().is_some_and(|s| !s.is_empty()),
             "disabled" => states.disabled = on,
             "checked" => {
                 states.checked = match v.as_str() {
@@ -994,7 +1007,12 @@ fn consider(
     } else if name.is_empty() && clickable && !states.editable {
         name = walk.words(node).into();
     }
-    if name.is_empty() && !clickable && !states.focusable && !KEPT_ROLES.contains(&role_name) {
+    if name.is_empty()
+        && !clickable
+        && !states.focusable
+        && !KEPT_ROLES.contains(&role_name)
+        && !TABLE_ROLES.contains(&role_name)
+    {
         return None;
     }
 

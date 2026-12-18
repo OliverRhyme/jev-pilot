@@ -133,8 +133,10 @@ pub struct StartArgs {
     /// Words to type, keyed by the field they belong in. The key is matched
     /// against whatever the screen calls the field — its hint, its label, its
     /// caption — by containment and ignoring case, so "password" finds
-    /// "Password" and "account number" finds "RBGI Account Number". A field
-    /// with nothing supplied stops the run to ask for the words. A password
+    /// "Password" and "account number" finds "RBGI Account Number". A key that
+    /// is exactly one field's label is that field's alone, and the section a
+    /// field sits in is looked at only when no field's label holds the key. A
+    /// field with nothing supplied stops the run to ask for the words. A password
     /// or one-time code is given as `secret:<name>`, never as itself: the run
     /// looks it up when it types, and it is never shown back.
     pub text: Option<std::collections::BTreeMap<String, String>>,
@@ -144,6 +146,11 @@ pub struct StartArgs {
     /// raised the right tap from 0.16 to 0.91. Name the screens' own words —
     /// "Tap Confirm to look up the account", "Select the source account".
     pub plan: Option<Vec<String>>,
+    /// Items the goal says to leave alone, as they are named on screen
+    /// ("P-001"). A row naming one, ignoring case, is never acted on by the
+    /// run's own choice: it asks you instead. Say "leave P-001 alone" here,
+    /// not only in the goal, where code cannot see it.
+    pub avoid: Option<Vec<String>>,
     /// Keys to press in order on a keypad, such as a PIN ("246810"). The run
     /// keeps count of what it has pressed and names the next key, rather than
     /// leaving the model to count. A PIN kept in the Keychain is given as
@@ -260,6 +267,7 @@ impl StartArgs {
             accept,
             text,
             plan,
+            avoid,
             keys,
             steps,
             floor,
@@ -284,6 +292,7 @@ impl StartArgs {
                 .map(|(field, words)| (field.into(), words.into()))
                 .collect(),
             plan: plan.unwrap_or_default(),
+            avoid: avoid.unwrap_or_default(),
             keys,
             ..RunRequest::new(goal)
         };
@@ -709,7 +718,10 @@ against the next unfinished step, which is far easier than finding its place \
 in one long sentence. Look at each screen the first time through: a lookup \
 button or a source-account picker the goal never mentions is where a run \
 stops. Put what to type in `text`, and a PIN in `keys` ('246810'): the run \
-counts the keys itself and names the next one.
+counts the keys itself and names the next one. Name whatever the goal says to \
+leave alone in `avoid` ('P-001'): a row naming it is asked about, never \
+touched. Once every step of the plan looks done, the run asks you before it \
+acts any further.
 
 WRITING `accept`. These are what must hold before success is believed, and \
 they are checked against the screen as read. Write them about text that is \
@@ -721,7 +733,10 @@ showing a reference number' is not, if the reference is below the fold.
 WRITING `text`. Keys are matched against whatever the screen calls the field — \
 its hint, its label, its caption — by containment, ignoring case. So \
 'password' finds 'Password', and 'account number' finds 'RBGI Account \
-Number'. A field with nothing supplied stops the run to ask you for the words.
+Number'. A key that is exactly one field's label is that field's alone, so \
+'Decision' does not also fill 'Supersedes (a decision ID)', and the section a \
+field sits in counts only when no field's label holds the key. A field with \
+nothing supplied stops the run to ask you for the words.
 
 SECRETS. Never put a password, PIN or one-time code in `text`, `keys` or an \
 answer. Write `secret:<name>` instead — `text: {\"password\": \
@@ -753,7 +768,10 @@ handed to you, and you answer it with `answer_run`, naming an operation it \
 listed and a row it showed you. An operation it did not offer, or a row it \
 does not have, is refused and you are asked again. You are the second opinion \
 here, so read what it is asking rather than guessing; it stopped precisely \
-because the obvious answer was not obvious.
+because the obvious answer was not obvious. A `what_to_type` question names \
+its field by `field_number` among `fields`, since two fields can read the \
+same; answer it with `text` alone and the words go into that field. To put \
+them in another field, answer `type_text` with that field's number.
 
 If a call comes back saying the run is still working, it has only handed your \
 time back — the run is untouched. Call `run_status` to see where it has got \
@@ -800,6 +818,14 @@ Allow for each one. Its dialog has Cancel focused, so Enter refuses. A look \
 waits forty seconds for the click.
 - If the attach is refused (Cancel was chosen, or Chrome had no window open), \
 say so to the owner and stop. Never retry: each retry raises another dialog.
+
+Passkeys over DevTools: Chrome tears down a tab's WebAuthn virtual \
+authenticator whenever any DevTools session lets go of that tab, whoever \
+added it, and every look and every run lets go when it ends. If you answer \
+passkey prompts with a virtual authenticator from a session of your own \
+(WebAuthn.enable, then WebAuthn.addVirtualAuthenticator), add it after your \
+last look at the tab and just before start_run: a run attaching does not \
+disturb it, and it lasts until the run ends. Add it again for the next run.
 
 In extension and attach mode, page text from the owner's signed-in sessions \
 goes to the model, as screen text does on a phone. Only tabs the run opened or \

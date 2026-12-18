@@ -1,0 +1,22 @@
+{
+ "targetInfos": [
+  {
+   "targetId": "B06DCD68CB5A96DBB67B1BABC0C959AE",
+   "type": "page",
+   "title": "Attach",
+   "url": "http://127.0.0.1:32965/attach",
+   "attached": true,
+   "canAccessOpener": false,
+   "browserContextId": "B098AFB78EA35180B75301D7F239D772"
+  },
+  {
+   "targetId": "5AF2B0F899EF0E77F43653E24FC313B2",
+   "type": "page",
+   "title": "about:blank",
+   "url": "about:blank",
+   "attached": false,
+   "canAccessOpener": false,
+   "browserContextId": "B098AFB78EA35180B75301D7F239D772"
+  }
+ ]
+}

@@ -81,6 +81,10 @@ pub struct StepQuestions<'a> {
     pub commits: Question<Screening>,
     /// Whether this screen is warning the user to reconsider before going on.
     pub warns: Question<Screening>,
+    /// Whether every step of the plan has been carried out, when the run was
+    /// given one: a run with nothing left to do has nothing left to act for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_done: Option<Question<Finishing<'a>>>,
     /// One judgment per acceptance criterion, keyed `check_0`, `check_1`, ...
     ///
     /// Flattened into the same map as the rest, so they are evaluated in the
@@ -130,6 +134,15 @@ impl Screening {
             "A confirmation summary of a transfer",
         ],
     };
+}
+
+/// The instructions for asking whether a plan is finished.
+#[derive(Debug, Clone, Serialize)]
+pub struct Finishing<'a> {
+    /// The steps the run was given, in order.
+    pub plan: &'a [Box<str>],
+    /// The judgment being asked.
+    pub question: &'static str,
 }
 
 /// The instructions for one acceptance criterion.
@@ -221,6 +234,20 @@ impl<'a> StepQuestions<'a> {
                 criteria: Progress::levels(),
             },
             checks,
+            plan_done: match aim {
+                Aim::Plan(plan) => Some(Question::Noul {
+                    instructions: Finishing {
+                        plan,
+                        question: "Has every step in `plan` been carried out, as far as the \
+                                   current screen and what was done lately show?",
+                    },
+                    criteria: Poles {
+                        yes: "Every step in the plan has been done; nothing in it is left".into(),
+                        no: "At least one step of the plan is still to be done".into(),
+                    },
+                }),
+                Aim::Goal(_) => None,
+            },
             commits: Question::Noul {
                 instructions: Screening::COMMITS,
                 criteria: Poles {
@@ -297,6 +324,9 @@ pub struct StepAnswers {
     /// Whether this screen is warning the user to reconsider.
     #[serde(default)]
     pub warns: Option<Likelihood>,
+    /// Whether every step of the plan is done, when there was one.
+    #[serde(default)]
+    pub plan_done: Option<Likelihood>,
     /// One answer per acceptance criterion, keyed to match the questions.
     #[serde(flatten, default)]
     pub checks: BTreeMap<Box<str>, Likelihood>,
@@ -318,6 +348,23 @@ impl StepAnswers {
                 _ => Some(criterion.claim()),
             }
         })
+    }
+}
+
+impl StepAnswers {
+    /// Every criterion the screen did not satisfy, in order.
+    #[must_use]
+    pub fn failing<'c>(&self, criteria: &'c [Criterion], certainty: f64) -> Vec<&'c str> {
+        criteria
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                self.checks
+                    .get(format!("check_{index}").as_str())
+                    .is_none_or(|answer| answer.noul <= certainty)
+            })
+            .map(|(_, criterion)| criterion.claim())
+            .collect()
     }
 }
 

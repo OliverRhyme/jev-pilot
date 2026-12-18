@@ -458,9 +458,15 @@ the run: *"Declared the goal done, but that was rejected: … was not true."*
 
 When every criterion holds, the run ends there, achieved, whatever the model
 chose next, except that a run given a plan (`following`, or `--then`) must first
-have done something, because criteria that held before any of the plan's work
-was done (a star button reading "Star" before a star-then-unstar) say nothing
-about it.
+have done something, and the criteria must have stopped holding at some point
+since it began: criteria that held before any of the plan's work was done (a
+star button reading "Star" before a star-then-unstar) say nothing about it, and
+nor do criteria that have held on every step since. Such a run can still finish
+on a `done` that passes every check.
+
+A field's contents never confirm a claim by themselves: a claim whose quoted
+words are on screen only inside a field (`The page shows "QA-136 net"` with
+those words typed into Title) is not taken as holding.
 
 A run given keys to press (`entering_keys`, or `--keys`) is not finished while
 the keypad is waiting for more of them, whatever the criteria or the model say:
@@ -550,6 +556,14 @@ knows which.
 
 Use the extension for your own Chrome. Attach mode is the fallback for a
 Chrome without it.
+
+**Passkeys.** jev-pilot cannot answer a passkey prompt itself. The usual way
+round that is a WebAuthn virtual authenticator, added over DevTools from a
+session of your own (`WebAuthn.enable`, then `WebAuthn.addVirtualAuthenticator`).
+Chrome tears that authenticator down whenever any DevTools session lets go of
+the tab, whoever added it, and every `observe` and every run lets go when it
+ends. So add it after your last look at the tab and just before the run: a run
+attaching does not disturb it, and it lasts until the run ends.
 
 ### The jev-pilot extension
 

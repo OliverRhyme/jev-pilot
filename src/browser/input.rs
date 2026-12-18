@@ -178,10 +178,97 @@ pub const QUIET_WITHIN: &str = r"function (windowMs, capMs) {
   });
 }";
 
+/// Run on a date, time, month or week input with the words as its argument:
+/// set its value whole, as a person's choice in the picker would, and fire
+/// `input` and `change`. The input itself refuses a value not in its own
+/// format by holding nothing, and then it is put back as it was.
+pub const SET_VALUE: &str = r"function (words) {
+  const before = this.value;
+  this.value = words;
+  if (words.trim() !== '' && this.value === '') {
+    this.value = before;
+    return { set: false, type: this.type };
+  }
+  this.dispatchEvent(new Event('input', { bubbles: true }));
+  this.dispatchEvent(new Event('change', { bubbles: true }));
+  return { set: true, value: this.value, type: this.type };
+}";
+
 /// Every script the engine can send a page, each fixed text run with
 /// `Runtime.callFunctionOn`. The extension lets a script through only when it
 /// is byte for byte one of these.
-pub const PAGE_SCRIPTS: &[&str] = &[CONTAINS, SELECT_OPTION, READ_VALUE, QUIET_NOW, QUIET_WITHIN];
+pub const PAGE_SCRIPTS: &[&str] = &[
+    CONTAINS,
+    SELECT_OPTION,
+    SET_VALUE,
+    READ_VALUE,
+    QUIET_NOW,
+    QUIET_WITHIN,
+];
+
+/// A control whose value is set whole by page script rather than typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetWhole {
+    /// A native drop-down, chosen by option label with [`SELECT_OPTION`].
+    Select,
+    /// A date, time, month or week input, set in its own format with
+    /// [`SET_VALUE`].
+    Date,
+}
+
+/// The input types whose value is a date or a time.
+const DATE_TYPES: &[&str] = &["date", "time", "datetime-local", "month", "week"];
+
+/// Which kind of set-whole control a `DOM.describeNode` reply describes, if
+/// it is one.
+#[must_use]
+pub fn set_whole(described: &Value) -> Option<SetWhole> {
+    let node = described.get("node")?;
+    let name = node.get("nodeName").and_then(Value::as_str)?;
+    if name.eq_ignore_ascii_case("SELECT") {
+        return Some(SetWhole::Select);
+    }
+    if !name.eq_ignore_ascii_case("INPUT") {
+        return None;
+    }
+    let attributes: Vec<&str> = node
+        .get("attributes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let kind = attributes
+        .chunks(2)
+        .find(|pair| pair[0].eq_ignore_ascii_case("type"))
+        .and_then(|pair| pair.get(1))?;
+    DATE_TYPES
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(kind.trim()))
+        .then_some(SetWhole::Date)
+}
+
+/// The outcome line for a date or time input, from [`SET_VALUE`]'s answer:
+/// what it now holds, or the form it takes when it refused the words.
+#[must_use]
+pub fn set_outcome(answer: &Value, words: &str) -> Box<str> {
+    if answer.get("set").and_then(Value::as_bool) == Some(true) {
+        let held = answer.get("value").and_then(Value::as_str).unwrap_or(words);
+        return format!("the field now holds \u{201c}{held}\u{201d}").into();
+    }
+    let kind = answer.get("type").and_then(Value::as_str).unwrap_or("date");
+    let example = match kind {
+        "time" => "09:00",
+        "datetime-local" => "2030-01-31T09:00",
+        "month" => "2030-01",
+        "week" => "2030-W05",
+        _ => "2030-01-31",
+    };
+    format!(
+        "nothing was set: \u{201c}{words}\u{201d} is not a {kind} value; it takes the form {example}"
+    )
+    .into()
+}
 
 /// The outcome line for a drop-down choice, from [`SELECT_OPTION`]'s answer.
 #[must_use]

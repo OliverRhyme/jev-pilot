@@ -10,6 +10,13 @@
 use crate::snapshot::{Dialog, NodeKey, TabKey};
 use serde::{Deserialize, Serialize};
 
+/// Chrome's roles for the date, time, month and week inputs.
+///
+/// They take a value in the input's own format (`2030-01-31T09:00`) and are
+/// set whole, as a drop-down is chosen, rather than typed into a segment at a
+/// time.
+pub const DATE_ROLES: &[&str] = &["Date", "DateTime", "InputTime"];
+
 /// The size of the visible part of the page, in CSS pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Viewport {

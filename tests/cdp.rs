@@ -552,6 +552,138 @@ fn a_row_in_a_table_row_takes_that_rows_cells_as_context() {
     );
 }
 
+mod dates {
+    use serde_json::Value;
+
+    pub const FRAME: &str = "026C2F5FECDFFA9E0AE0DF12A3DFDAA7";
+
+    pub fn load(name: &str) -> Value {
+        let path = format!(
+            "{}/tests/fixtures/cdp/dates/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).expect("fixture is JSON")
+    }
+}
+
+/// A form with a text field, then datetime-local, date, time, month and week
+/// inputs, as Chrome 143 read it (`tests/fixtures/cdp/dates/record.mjs`).
+fn dates_snapshot() -> jev_pilot::snapshot::Snapshot {
+    let raw = RawRead {
+        frame_tree: dates::load("frame-tree"),
+        ax_trees: vec![(dates::FRAME.into(), dates::load("ax-0"))],
+        snapshot: dates::load("snapshot"),
+        layout_metrics: dates::load("layout-metrics"),
+        targets: dates::load("targets"),
+    };
+    let mut owned = OwnedTabs::default();
+    owned.start_on(dates::FRAME, true);
+    let read = translate(&raw, dates::FRAME, &owned, &mut Loaders::default()).expect("translates");
+    jev_pilot::platform::browser::Browser::default().snapshot_from(&read)
+}
+
+/// A date or time input is a field, typed into and never tapped, which says
+/// what it holds; the segments Chrome draws inside it are not rows.
+#[test]
+fn date_and_time_inputs_are_fields() {
+    let snapshot = dates_snapshot();
+    let rows: Vec<(String, Option<String>, bool, bool)> = snapshot
+        .refs()
+        .map(|(handle, e)| {
+            (
+                e.label.to_string(),
+                e.detail.as_ref().map(ToString::to_string),
+                e.editable,
+                snapshot.is_field_only(handle).unwrap_or(false),
+            )
+        })
+        .collect();
+    let row = |label: &str| {
+        rows.iter()
+            .find(|(l, ..)| l == label)
+            .cloned()
+            .unwrap_or_else(|| panic!("no row {label:?} in {rows:#?}"))
+    };
+
+    for label in ["Until (UTC)", "At", "Month", "Week"] {
+        assert_eq!(
+            row(label),
+            (label.to_owned(), Some("empty".to_owned()), true, true),
+            "{rows:#?}"
+        );
+    }
+    assert_eq!(row("Day").1.as_deref(), Some("2030-01-02"), "{rows:#?}");
+    assert!(
+        !rows
+            .iter()
+            .any(|(l, ..)| l.contains("Month Month") || l.contains("Year Year")),
+        "{rows:#?}"
+    );
+}
+
+mod members {
+    use serde_json::Value;
+
+    pub const FRAME: &str = "B06DCD68CB5A96DBB67B1BABC0C959AE";
+
+    pub fn load(name: &str) -> Value {
+        let path = format!(
+            "{}/tests/fixtures/cdp/members/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).expect("fixture is JSON")
+    }
+}
+
+/// A form that picks people from a table, each row with a checkbox and a
+/// drop-down that have no label of their own, as Chrome 143 read it
+/// (`tests/fixtures/cdp/members/record.mjs`).
+fn members_snapshot() -> jev_pilot::snapshot::Snapshot {
+    let raw = RawRead {
+        frame_tree: members::load("frame-tree"),
+        ax_trees: vec![(members::FRAME.into(), members::load("ax-0"))],
+        snapshot: members::load("snapshot"),
+        layout_metrics: members::load("layout-metrics"),
+        targets: members::load("targets"),
+    };
+    let mut owned = OwnedTabs::default();
+    owned.start_on(members::FRAME, true);
+    let read =
+        translate(&raw, members::FRAME, &owned, &mut Loaders::default()).expect("translates");
+    jev_pilot::platform::browser::Browser::default().snapshot_from(&read)
+}
+
+/// A control with no label of its own in a table is named by its column, and
+/// told apart by the other cells of its row; a cell that only holds another
+/// control's value says nothing about which item the row is.
+#[test]
+fn an_unlabelled_control_in_a_table_is_named_by_its_column_and_row() {
+    let snapshot = members_snapshot();
+    let rows: Vec<(String, Option<String>)> = snapshot
+        .refs()
+        .map(|(_, e)| {
+            (
+                e.label.to_string(),
+                e.detail.as_ref().map(ToString::to_string),
+            )
+        })
+        .collect();
+    let has = |label: &str, detail: &str| {
+        assert!(
+            rows.iter()
+                .any(|(l, d)| l == label && d.as_deref() == Some(detail)),
+            "no {label:?} — {detail:?} in {rows:#?}"
+        );
+    };
+
+    has("Joins", "not checked, in zed6");
+    has("Joins", "checked, in amy3");
+    has("Role", "responder (options: responder, observer), in zed6");
+    has("Role", "observer (options: responder, observer), in amy3");
+}
+
 // The engine, over the scripted wire.
 
 use jev_pilot::act::Direction;
@@ -1310,6 +1442,75 @@ fn a_select_with_no_single_matching_option_lists_the_options() {
         engine.outcome(),
         Some(
             "nothing was chosen: no single option matches \u{201c}France\u{201d}; the options are Japan, Philippines, Spain"
+        )
+    );
+}
+
+/// A date or time input is set whole, in its own format, without a tap: its
+/// segments take keys one at a time, in an order that differs by locale.
+#[test]
+fn a_date_input_is_set_by_its_value_without_a_tap() {
+    let (script, mut engine) = engine_after_read();
+    script.on(
+        "DOM.describeNode",
+        json!({"node": {"nodeName": "INPUT", "attributes": ["type", "datetime-local", "name", "until"]}}),
+    );
+    script_select_checks(&script);
+    script.on("DOM.resolveNode", json!({"object": {"objectId": "until"}}));
+    script.on(
+        "Runtime.callFunctionOn",
+        json!({"result": {"type": "object", "value": {"set": true, "value": "2030-01-01T00:00", "type": "datetime-local"}}}),
+    );
+    script_settle(&script, 5);
+
+    engine
+        .perform(&BrowserCommand::Fill {
+            at: Point { x: 538, y: 19 },
+            node: NodeKey::new("4:1"),
+            text: "2030-01-01T00:00".into(),
+        })
+        .expect("performs");
+
+    assert_eq!(clicks(&script), 0);
+    let call = &script.params_of("Runtime.callFunctionOn")[0];
+    assert_eq!(call["objectId"], "until");
+    assert_eq!(call["functionDeclaration"], input::SET_VALUE);
+    assert_eq!(call["arguments"], json!([{"value": "2030-01-01T00:00"}]));
+    assert_eq!(
+        engine.outcome(),
+        Some("the field now holds \u{201c}2030-01-01T00:00\u{201d}")
+    );
+}
+
+/// A value the input cannot hold is refused by the input itself, which then
+/// holds nothing; the run is told the form it takes.
+#[test]
+fn a_date_input_given_another_format_says_the_one_it_takes() {
+    let (script, mut engine) = engine_after_read();
+    script.on(
+        "DOM.describeNode",
+        json!({"node": {"nodeName": "INPUT", "attributes": ["type", "datetime-local"]}}),
+    );
+    script_select_checks(&script);
+    script.on("DOM.resolveNode", json!({"object": {"objectId": "until"}}));
+    script.on(
+        "Runtime.callFunctionOn",
+        json!({"result": {"type": "object", "value": {"set": false, "type": "datetime-local"}}}),
+    );
+    script_settle(&script, 3);
+
+    engine
+        .perform(&BrowserCommand::Fill {
+            at: Point { x: 538, y: 19 },
+            node: NodeKey::new("4:1"),
+            text: "1 Jan 2030".into(),
+        })
+        .expect("performs");
+
+    assert_eq!(
+        engine.outcome(),
+        Some(
+            "nothing was set: \u{201c}1 Jan 2030\u{201d} is not a datetime-local value; it takes the form 2030-01-31T09:00"
         )
     );
 }

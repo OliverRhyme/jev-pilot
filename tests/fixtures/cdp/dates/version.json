@@ -1,0 +1,7 @@
+{
+ "protocolVersion": "1.3",
+ "product": "HeadlessChrome/143.0.7499.4",
+ "revision": "@ee5ecaf663495e92dfe322aa76c114a3465602ab",
+ "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/143.0.7499.4 Safari/537.36",
+ "jsVersion": "14.3.127.1"
+}

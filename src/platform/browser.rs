@@ -10,7 +10,7 @@
 //! way every time.
 
 use super::Platform;
-use super::page::{Checked, NodeStates, PageBox, PageNode, PageRead};
+use super::page::{Checked, DATE_ROLES, NodeStates, PageBox, PageNode, PageRead};
 use crate::act::Operation;
 use crate::snapshot::{Bounds, Dialog, DialogKind, Element, MAX_ELEMENTS, NodeKey, Snapshot, Tab};
 use std::collections::HashMap;
@@ -45,8 +45,10 @@ const ACTIONABLE_ROLES: &[&str] = &[
 /// Roles whose nodes can stand in for a checkbox or radio that is hidden.
 const CHOICE_ROLES: &[&str] = &["checkbox", "radio", "switch"];
 
-/// Roles of the text a page says that is not a control.
-const TEXT_ROLES: &[&str] = &["statictext", "heading"];
+/// Roles of the text a page says that is not a control. An image's name is
+/// its alternative text, or the title of an inline SVG chart, which is often
+/// the only place a page says what the chart shows.
+const TEXT_ROLES: &[&str] = &["statictext", "heading", "image"];
 
 /// Roles that group a row with the words around it.
 const CONTAINER_ROLES: &[&str] = &["listitem", "row", "article", "group"];
@@ -246,6 +248,9 @@ struct Candidate<'a> {
     zone: Option<Zone>,
     /// How far outside the viewport it is, in CSS pixels.
     gap: f64,
+    /// Whether it had no name of its own and is named after its table
+    /// column, which says what it is but not which row's it is.
+    by_column: bool,
 }
 
 /// The page read with the geometry it is judged against.
@@ -317,9 +322,16 @@ impl<'a> Page<'a> {
             Some(control) => (control, &*node.name),
             None => (node, &*node.name),
         };
+        let column = name
+            .trim()
+            .is_empty()
+            .then(|| self.column_header_of(node, bounds))
+            .flatten();
+        let name = column.as_deref().unwrap_or(name);
         let role = role_node.role.as_ref();
         let states = role_node.states;
-        let actionable = ACTIONABLE_ROLES.contains(&lower(role).as_str());
+        let actionable = ACTIONABLE_ROLES.contains(&lower(role).as_str())
+            || DATE_ROLES.iter().any(|d| d.eq_ignore_ascii_case(role));
         let named = !name.trim().is_empty();
         if !(actionable || node.clickable || (states.focusable && named)) {
             return None;
@@ -340,7 +352,40 @@ impl<'a> Page<'a> {
             key: &node.key,
             zone,
             gap,
+            by_column: column.is_some(),
         })
+    }
+
+    /// The header of the table column a control sits in, when it sits in a
+    /// table cell: the nearest named column header above it whose width spans
+    /// its middle.
+    ///
+    /// A checkbox that picks a row of a table is often labelled by nothing
+    /// but its column ("Joins") and the row it is on, and with no name it was
+    /// never offered at all.
+    fn column_header_of(&self, node: &PageNode, bounds: PageBox) -> Option<String> {
+        let nodes = &self.read.nodes;
+        let in_cell = nodes.iter().any(|cell| {
+            cell.frame == node.frame
+                && is_cell(&cell.role)
+                && cell.bounds.is_some_and(|b| contains(b, bounds))
+        });
+        if !in_cell {
+            return None;
+        }
+        let middle = bounds.x + bounds.width / 2.0;
+        nodes
+            .iter()
+            .filter(|header| header.frame == node.frame)
+            .filter(|header| lower(&header.role) == "columnheader")
+            .filter_map(|header| header.bounds.map(|b| (squash(&header.name), b)))
+            .filter(|(name, b)| {
+                !name.is_empty()
+                    && (b.x..=b.x + b.width).contains(&middle)
+                    && b.y + b.height <= bounds.y + 1.0
+            })
+            .max_by(|(_, a), (_, b)| (a.y + a.height).total_cmp(&(b.y + b.height)))
+            .map(|(name, _)| name)
     }
 
     /// Where a box is against the viewport, and how far outside it.
@@ -445,6 +490,11 @@ impl<'a> Page<'a> {
         for row in &mut kept {
             let alike = groups[&(lower(row.role), row.label.clone())];
             let context = match alike {
+                // Named after its column, a control says what it is and not
+                // which row's it is, however few there are.
+                _ if row.by_column => self
+                    .row_cells_of(row)
+                    .map(|cells| clip(&cells, CONTEXT_CHARS)),
                 0 | 1 => None,
                 2..=MOST_LOOK_ALIKES => self.context_of(row),
                 _ => self
@@ -521,6 +571,16 @@ impl<'a> Page<'a> {
             })
             .filter_map(|node| node.bounds.map(|b| (node, b)))
             .collect();
+        // A cell holding a control is named after the control's value (the
+        // option a drop-down shows), which says nothing about the row.
+        let holds_a_control = |cell: PageBox| {
+            self.read.nodes.iter().any(|node| {
+                node.frame == row.node.frame
+                    && (node.states.editable
+                        || ACTIONABLE_ROLES.contains(&lower(&node.role).as_str()))
+                    && node.bounds.is_some_and(|b| contains(cell, b))
+            })
+        };
         let (_, home) = cells
             .iter()
             .filter(|(_, b)| contains(*b, around))
@@ -532,7 +592,7 @@ impl<'a> Page<'a> {
         };
         let mut others: Vec<(f64, String)> = cells
             .iter()
-            .filter(|(_, b)| !contains(*b, around) && level(b))
+            .filter(|(_, b)| !contains(*b, around) && level(b) && !holds_a_control(*b))
             .map(|(node, b)| (b.x, squash(&node.name)))
             .filter(|(_, words)| !words.is_empty())
             .collect();
@@ -645,6 +705,11 @@ fn collapse_wrappers(candidates: Vec<Candidate<'_>>) -> Vec<Candidate<'_>> {
         .collect()
 }
 
+/// Whether a role is a table cell's.
+fn is_cell(role: &str) -> bool {
+    matches!(lower(role).as_str(), "cell" | "gridcell" | "rowheader")
+}
+
 /// Whether two boxes share any area.
 fn overlaps(a: PageBox, b: PageBox) -> bool {
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
@@ -678,8 +743,9 @@ impl Words {
             .map(|d| clip(&squash(d), ROW_CHARS))
             .filter(|d| !d.is_empty());
         let select = role == "combobox" && !states.editable && !node.options.is_empty();
+        let date = DATE_ROLES.iter().any(|d| d.eq_ignore_ascii_case(&role));
         let editable =
-            select || states.editable || matches!(role.as_str(), "textbox" | "searchbox");
+            select || date || states.editable || matches!(role.as_str(), "textbox" | "searchbox");
 
         if !editable {
             let label = if name.is_empty() {
@@ -735,7 +801,7 @@ impl Words {
             label,
             detail,
             editable: true,
-            field_only: select,
+            field_only: select || date,
         })
     }
 }

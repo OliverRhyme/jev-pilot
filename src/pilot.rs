@@ -228,10 +228,19 @@ pub struct Writing<'w> {
     pub step: u32,
     /// The field the words will be typed into.
     pub field: &'w Element,
+    /// Every field on screen, the one above among them, so that words given
+    /// by name are matched to the field the name belongs to.
+    pub fields: &'w [&'w Element],
     /// The rows on screen, as the model was shown them.
     pub rows: &'w [String],
     /// What the previous step did, if there was one.
     pub previous: Option<&'w str>,
+    /// Where the field comes among `offered`, counting from 0, when it is a
+    /// field of the screen rather than a prompt's question.
+    pub number: Option<usize>,
+    /// The fields the screen offers to type into, in the order `number`
+    /// counts.
+    pub offered: &'w [String],
 }
 
 /// Writes the text a System One model cannot.
@@ -321,6 +330,24 @@ pub enum Ending {
         /// The limit that was hit.
         limit: u32,
     },
+}
+
+/// How a run's steps went, beside how it ended.
+///
+/// An ending of "out of steps" after one action said nothing of where the
+/// rest went: waits, or verdicts of success that were tried and refused, and
+/// which claims those were refused for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Steps judged, the last look included.
+    pub steps: u32,
+    /// Steps that waited for the screen instead of acting on it.
+    pub waits: u32,
+    /// Verdicts of success that were refused: for a claim that did not hold,
+    /// an empty screen, or keys still due.
+    pub verdicts_refused: u32,
+    /// The acceptance claims the last step judged were not so.
+    pub unmet: Vec<Box<str>>,
 }
 
 /// How far a run got with the keys it was given to press.
@@ -587,6 +614,8 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     acted: u32,
     /// How many keys are in on the keypad the last run last saw.
     keys_in: usize,
+    /// How the last run's steps went.
+    spent: Spent,
     /// The goal's steps in order, when the caller gave them.
     plan: Vec<Box<str>>,
     /// Keys to press in order on a keypad, one per label.
@@ -597,6 +626,8 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     supplied: Vec<Box<str>>,
     /// The addresses the caller allows a browser to be sent to.
     destinations: Vec<Box<str>>,
+    /// Items the caller said to leave alone, lowercased.
+    avoid: Vec<Box<str>>,
     /// What the device said the last action did, for the step report.
     outcome: Option<Box<str>>,
     /// Where secret references are looked up when they are typed.
@@ -634,10 +665,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             observer: self.observer,
             acted: self.acted,
             keys_in: self.keys_in,
+            spent: self.spent,
             plan: self.plan,
             keys: self.keys,
             supplied: self.supplied,
             destinations: self.destinations,
+            avoid: self.avoid,
             outcome: self.outcome,
             secrets: self.secrets,
             secret_keys: self.secret_keys,
@@ -666,10 +699,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             observer: self.observer,
             acted: self.acted,
             keys_in: self.keys_in,
+            spent: self.spent,
             plan: self.plan,
             keys: self.keys,
             supplied: self.supplied,
             destinations: self.destinations,
+            avoid: self.avoid,
             outcome: self.outcome,
             secrets: self.secrets,
             secret_keys: self.secret_keys,
@@ -698,10 +733,12 @@ impl<D: Device, J: Judge> Pilot<'_, D, J, Halt, Mute> {
             observer: None,
             acted: 0,
             keys_in: 0,
+            spent: Spent::default(),
             plan: Vec::new(),
             keys: Zeroizing::new(Vec::new()),
             supplied: Vec::new(),
             destinations: Vec::new(),
+            avoid: Vec::new(),
             outcome: None,
             secrets: None,
             secret_keys: None,
@@ -869,8 +906,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
 
     /// The fields there are words for, named as the caller named them.
     ///
-    /// Matched against what a screen calls a field by containment and
-    /// ignoring case, as the words themselves are. Knowing which fields have
+    /// Matched against what a screen calls a field as the words themselves
+    /// are, by [`crate::desk::key_for`]. Knowing which fields have
     /// words lets a step say so, and lets a step that cannot decide fill in
     /// the one empty field it has words for instead of asking.
     #[must_use]
@@ -878,6 +915,23 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         self.supplied = fields
             .into_iter()
             .map(|field| field.as_ref().to_lowercase().into_boxed_str())
+            .collect();
+        self
+    }
+
+    /// Items to leave alone: a row that names one of them, ignoring case, is
+    /// never acted on by the run's own choice, and goes to the second opinion
+    /// as a question instead.
+    ///
+    /// Given as a list rather than read out of the goal: "leave P-001 alone"
+    /// is plain to a person and nothing code can parse reliably, and a run
+    /// that had finished its work went on and pressed Accept on P-001.
+    #[must_use]
+    pub fn avoiding<S: AsRef<str>>(mut self, items: impl IntoIterator<Item = S>) -> Self {
+        self.avoid = items
+            .into_iter()
+            .map(|item| item.as_ref().trim().to_lowercase().into_boxed_str())
+            .filter(|item| !item.is_empty())
             .collect();
         self
     }
@@ -902,6 +956,33 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     #[must_use]
     pub const fn actions_taken(&self) -> u32 {
         self.acted
+    }
+
+    /// How the last run's steps went: how many there were, how many waited,
+    /// how many verdicts were refused, and which claims the last step judged
+    /// were not so.
+    #[must_use]
+    pub const fn spent(&self) -> &Spent {
+        &self.spent
+    }
+
+    /// The row a decision acts on and the item to leave alone it names, if it
+    /// names one.
+    fn avoided(&self, decision: &Decision, snapshot: &Snapshot) -> Option<(Box<str>, Box<str>)> {
+        if self.avoid.is_empty() {
+            return None;
+        }
+        let row = match decision {
+            Decision::Ready(act) => target_of(act)?,
+            Decision::NeedsText { into } => *into,
+            _ => return None,
+        };
+        let described = snapshot.resolve(row).ok()?.describe();
+        let lowered = described.to_lowercase();
+        self.avoid
+            .iter()
+            .find(|item| lowered.contains(&***item))
+            .map(|item| (described.into_boxed_str(), item.clone()))
     }
 
     /// How many of the keys it was given the last run got in, on the keypad it
@@ -1430,6 +1511,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     pub fn pursue(&mut self, goal: &str) -> RunResult<D, J, X, C> {
         self.acted = 0;
         self.keys_in = 0;
+        self.spent = Spent::default();
         match &self.secret_keys {
             Some(Err(bad)) => return Err(RunError::Secret(TypingError::BadReference(bad.clone()))),
             // Looked up afresh each run: a provider's value may have changed.
@@ -1458,6 +1540,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             self.waited_for_it_to_draw(app.as_ref())?;
         }
         let launcher = self.device.home_screen_app();
+        // Whether every criterion has held on every step so far. Claims true
+        // before the work began, and never false since, say nothing about it.
+        let mut held_all_along = true;
         // One more than the budget: the last pass only looks. A run whose
         // final step did the job would otherwise report running out, which
         // reads the same as getting nowhere.
@@ -1570,9 +1655,15 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .filter(|(_, element)| element.editable)
                 .collect();
             let is_empty = |element: &Element| element.detail.as_deref() == Some("empty");
+            let field_elements: Vec<&Element> =
+                fields.iter().map(|(_, element)| *element).collect();
             let has_words = |element: &Element| {
-                let called = element.describe().to_lowercase();
-                self.supplied.iter().any(|field| called.contains(&**field))
+                crate::desk::key_for(
+                    self.supplied.iter().map(|name| &**name),
+                    element,
+                    &field_elements,
+                )
+                .is_some()
             };
             let empty_fields: Vec<&str> = fields
                 .iter()
@@ -1625,7 +1716,17 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 )
                 .map_err(RunError::Judge);
             timing.judged_ms = elapsed_ms(judging);
-            let answers = answers?;
+            let mut answers = answers?;
+            discount_typed(&mut answers, &self.criteria, &snapshot);
+            if answers.unmet(&self.criteria, self.certainty).is_some() {
+                held_all_along = false;
+            }
+            self.spent.steps = index;
+            self.spent.unmet = answers
+                .failing(&self.criteria, self.certainty)
+                .into_iter()
+                .map(Box::from)
+                .collect();
             let told = Told {
                 index,
                 snapshot: &snapshot,
@@ -1648,6 +1749,22 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             let mut decided = catalog.resolve(&answers, &floors);
             if screened(answers.warns) && decided.as_ref().is_ok_and(goes_on) {
                 decided = Err(Indecision::Warned);
+            }
+            // A plan whose every step is done leaves nothing to act for, so
+            // acting on is asked about. Measured: told to accept one item,
+            // reject another and leave a third alone, a run did the two and
+            // then pressed Accept on the third.
+            if answers
+                .plan_done
+                .is_some_and(|done| done.noul > self.certainty)
+                && decided.as_ref().is_ok_and(goes_on)
+            {
+                decided = Err(Indecision::PlanDone);
+            }
+            if let Ok(decision) = &decided
+                && let Some((row, item)) = self.avoided(decision, &snapshot)
+            {
+                decided = Err(Indecision::Avoided { row, item });
             }
             // Getting nowhere is an impasse like any other: asked about when
             // there is someone to ask, and the end of the run when there is
@@ -1692,6 +1809,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 // Reached something that passes for the goal without being it.
                 memory.end(Ended::Unmet(&format!("{unmet:?}")));
+                self.spent.verdicts_refused += 1;
                 // Reported like any other step, so the transcript has every
                 // step's number and shows why the run carried on.
                 self.report(&told, &timing, None, false);
@@ -1718,7 +1836,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // score above remains the only word on it.
             //
             // A plan says there is work to do, so with one, criteria that hold
-            // before the run has done anything are not that work done.
+            // before the run has done anything are not that work done, and
+            // nor are criteria that have held on every step since: they were
+            // true before the work began. Measured on a page that was already
+            // "People on INC-0011": one action, and the run ended achieved
+            // having done nothing.
             // Measured on GitHub: "the star button reads Star" held on the
             // unstarred repository, and a run told to star it and then unstar
             // it ended achieved without touching it. Without a plan, a screen
@@ -1727,7 +1849,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             if !blind
                 && !keys_unfinished
                 && !self.criteria.is_empty()
-                && (self.plan.is_empty() || self.acted > 0)
+                && (self.plan.is_empty() || (self.acted > 0 && !held_all_along))
                 && answers.unmet(&self.criteria, self.certainty).is_none()
             {
                 self.report(&told, &timing, None, false);
@@ -1759,6 +1881,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 && self.settled_on_a_new_screen(snapshot.fingerprint(), memory.patience())?;
             if arrived_late {
                 memory.end(Ended::ArrivedLate);
+                self.spent.waits += 1;
                 self.report(&told, &timing, Some(&Act::Wait), false);
                 continue;
             }
@@ -1773,6 +1896,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         .perform(&Command::Settle)
                         .map_err(RunError::Device)?;
                     memory.end(Ended::LookedAgain);
+                    self.spent.waits += 1;
                     self.report(&told, &timing, Some(&Act::Wait), false);
                     continue;
                 }
@@ -1816,6 +1940,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     let field = snapshot
                         .resolve(into)
                         .map_err(|stale| RunError::Unreachable(TapError::Stale(stale)))?;
+                    let offered: Vec<String> = catalog
+                        .fields_offered()
+                        .map(|(_, text)| text.to_owned())
+                        .collect();
                     let asking = std::time::Instant::now();
                     let text = self
                         .composer
@@ -1823,8 +1951,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             goal,
                             step: index,
                             field,
+                            fields: &field_elements,
                             rows: &rows,
                             previous: previous.as_deref(),
+                            number: catalog.field_number(into),
+                            offered: &offered,
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1884,8 +2015,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             goal,
                             step: index,
                             field: &asked,
+                            fields: &[],
                             rows: &rows,
                             previous: previous.as_deref(),
+                            number: None,
+                            offered: &[],
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1916,6 +2050,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 match self.refuse_verdict(outcome, blind, keys_due, &answers) {
                     Some(reason) => {
                         memory.end(Ended::VerdictRefused(&reason));
+                        self.spent.verdicts_refused += 1;
                         continue;
                     }
                     None => return Ok(Ending::Finished(outcome)),
@@ -1995,6 +2130,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             .map_err(RunError::Device)?;
                         timing.settled_ms = elapsed_ms(acting);
                         memory.end(Ended::WaitedInstead { did: &did });
+                        self.spent.waits += 1;
                         self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
@@ -2017,6 +2153,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         continue;
                     }
                     let (performed, typed) = self.perform_typing(&command)?;
+                    if matches!(act, Act::Wait) {
+                        self.spent.waits += 1;
+                    }
                     // A command the device refused was never made, so it is
                     // not an action taken.
                     let refused = !performed.was_made();
@@ -2097,6 +2236,70 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         }
         Ok(Ending::OutOfSteps { limit: self.limit })
     }
+}
+
+/// Take back a yes to any claim whose quoted words are on screen only as
+/// what a field holds.
+///
+/// Words in a field are what was typed there, by the run as often as not,
+/// and not the page showing them. Measured on a form that adds a task: the
+/// claim `The page shows "QA-136 net"` was judged true as soon as the title
+/// field held those words, and the run ended achieved with nothing
+/// submitted. Only quoted words can be checked by code; the rest is the
+/// judge's.
+fn discount_typed(answers: &mut StepAnswers, criteria: &[Criterion], snapshot: &Snapshot) {
+    let held: Vec<String> = snapshot
+        .refs()
+        .filter(|(_, element)| element.editable)
+        .filter_map(|(_, element)| element.detail.as_deref())
+        .map(str::to_lowercase)
+        .collect();
+    if held.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = snapshot
+        .refs()
+        .map(|(_, element)| {
+            if element.editable {
+                element.label.to_lowercase()
+            } else {
+                element.describe().to_lowercase()
+            }
+        })
+        .chain(snapshot.notices().map(str::to_lowercase))
+        .chain(snapshot.unavailable().map(str::to_lowercase))
+        .collect();
+    for (index, criterion) in criteria.iter().enumerate() {
+        let typed_only = quoted(criterion.claim()).iter().any(|words| {
+            let words = words.to_lowercase();
+            held.iter().any(|value| value.contains(&words))
+                && !shown.iter().any(|text| text.contains(&words))
+        });
+        if typed_only
+            && let Some(answer) = answers.checks.get_mut(format!("check_{index}").as_str())
+        {
+            answer.noul = 0.0;
+        }
+    }
+}
+
+/// The words a claim quotes, in straight or curly double quotes.
+fn quoted(claim: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = claim;
+    while let Some(open) = rest.find(['"', '\u{201c}']) {
+        let after = &rest[open..];
+        let quote = after.chars().next().unwrap_or('"');
+        let close = if quote == '"' { '"' } else { '\u{201d}' };
+        let inner = &after[quote.len_utf8()..];
+        let Some(end) = inner.find(close) else { break };
+        let words = inner[..end].trim();
+        if !words.is_empty() {
+            found.push(words);
+        }
+        rest = &inner[end + close.len_utf8()..];
+    }
+    found
 }
 
 /// The state a step is judged against.

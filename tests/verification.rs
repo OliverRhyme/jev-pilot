@@ -149,6 +149,223 @@ fn the_failed_check_is_carried_into_the_next_step() {
     );
 }
 
+fn wait() -> serde_json::Value {
+    serde_json::json!({
+        "operation": { "type": "choice", "choice": "wait", "confidence": 0.99 },
+        "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+        "is_error_screen": { "type": "noul", "noul": 0.01 },
+        "check_0": { "type": "noul", "noul": 0.02 },
+    })
+}
+
+/// A run out of steps says where they went and which claims were last judged
+/// false, so "out of steps" after one action is not a mystery: here a verdict
+/// refused for its claim, a wait, and one action, with the claim still false.
+#[test]
+fn a_run_out_of_steps_says_how_its_steps_went_and_what_still_failed() {
+    let judge = Scripted::new(vec![verdict(0.03), wait(), keep_going(), keep_going()]);
+    let mut pilot = Pilot::new(Fake::default(), judge)
+        .confirming(["The thing playing is a full video, not a Short"])
+        .limited_to(3);
+
+    let ending = pilot.pursue("Play a video about Jev").expect("completes");
+
+    assert_eq!(ending, Ending::OutOfSteps { limit: 3 });
+    let spent = pilot.spent();
+    assert_eq!(spent.steps, 4, "three steps and the last look");
+    assert_eq!(spent.waits, 1);
+    assert_eq!(spent.verdicts_refused, 1);
+    assert_eq!(
+        spent.unmet,
+        ["The thing playing is a full video, not a Short"].map(Box::<str>::from)
+    );
+}
+
+/// Once every step of a plan is done, the run has nothing left to act for:
+/// an action that goes on is a question for whoever is there, not a step.
+/// Measured: told to accept one item and reject another and leave a third
+/// alone, a run did both and then pressed Accept on the third.
+#[test]
+fn a_run_whose_plan_is_done_does_not_go_on_acting() {
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![serde_json::json!({
+            "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
+            "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+            "goal_met": { "type": "score", "score": 0.6, "confidence": 0.9 },
+            "is_error_screen": { "type": "noul", "noul": 0.01 },
+            "plan_done": { "type": "noul", "noul": 0.95 },
+        })]),
+    )
+    .following(["Accept P-002", "Reject P-003"]);
+
+    let ending = pilot
+        .pursue("Accept P-002 and reject P-003")
+        .expect("completes");
+
+    assert_eq!(
+        ending,
+        Ending::Uncertain {
+            because: jev_pilot::act::Indecision::PlanDone
+        }
+    );
+    assert!(
+        pilot.device().performed.is_empty(),
+        "{:?}",
+        pilot.device().performed
+    );
+    assert_eq!(pilot.judge().asked.borrow()[0]["plan_done"]["type"], "noul");
+}
+
+/// Without a plan there is no list of steps to be done with, so the question
+/// is not asked.
+#[test]
+fn a_run_with_no_plan_is_not_asked_whether_its_plan_is_done() {
+    let judge = Scripted::new(vec![verdict(0.97)]);
+    let mut pilot = Pilot::new(Fake::default(), judge).confirming(["Settings is open"]);
+
+    pilot.pursue("Open settings").expect("completes");
+
+    assert!(pilot.judge().asked.borrow()[0].get("plan_done").is_none());
+}
+
+/// An item the caller said to leave alone is never acted on by the run's own
+/// choice: a row naming it goes to whoever is there as a question, however
+/// sure the model is.
+#[test]
+fn a_row_naming_an_item_to_leave_alone_is_asked_about_not_acted_on() {
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![serde_json::json!({
+            "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
+            "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+            "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+            "is_error_screen": { "type": "noul", "noul": 0.01 },
+        })]),
+    )
+    .avoiding(["network and internet"]);
+
+    let ending = pilot.pursue("Open Connected devices").expect("completes");
+
+    assert_eq!(
+        ending,
+        Ending::Uncertain {
+            because: jev_pilot::act::Indecision::Avoided {
+                row: "Network and Internet — Mobile, Wi\u{2011}Fi, hotspot".into(),
+                item: "network and internet".into(),
+            }
+        }
+    );
+    assert!(
+        pilot.device().performed.is_empty(),
+        "{:?}",
+        pilot.device().performed
+    );
+}
+
+/// Words the run typed into a field are not the page showing them. Measured
+/// on a form that adds a task: `The page shows "QA-136 net"` was judged true
+/// as soon as the title field held it, and the run ended achieved with
+/// nothing submitted.
+#[test]
+fn a_claim_is_not_confirmed_by_words_only_a_field_holds() {
+    use jev_pilot::snapshot::{Bounds, Element};
+
+    struct Form;
+    impl Device for Form {
+        type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Infallible> {
+            Ok(Snapshot::new(vec![
+                Element {
+                    label: "Title".into(),
+                    detail: Some("QA-136 net".into()),
+                    editable: true,
+                    bounds: Bounds::from_origin_size(0, 0, 200, 40),
+                },
+                Element {
+                    label: "Add a task".into(),
+                    detail: None,
+                    editable: false,
+                    bounds: Bounds::from_origin_size(0, 60, 200, 40),
+                },
+            ])
+            .expect("a screen"))
+        }
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
+        }
+    }
+
+    let sure = || {
+        serde_json::json!({
+            "operation": { "type": "choice", "choice": "done", "confidence": 0.99 },
+            "goal_met": { "type": "score", "score": 1.9, "confidence": 0.9 },
+            "is_error_screen": { "type": "noul", "noul": 0.01 },
+            "check_0": { "type": "noul", "noul": 0.99 },
+        })
+    };
+    let mut pilot = Pilot::new(Form, Scripted::new(vec![sure(), sure()]))
+        .confirming(["The page shows \"QA-136 net\""])
+        .limited_to(1);
+
+    assert_eq!(
+        pilot.pursue("Add the task QA-136 net").expect("completes"),
+        Ending::OutOfSteps { limit: 1 },
+    );
+}
+
+/// The same words shown by the page as well as held by a field confirm the
+/// claim as usual: only words nothing but a field holds are taken back.
+#[test]
+fn a_claim_is_confirmed_by_words_the_page_shows_beside_a_field() {
+    use jev_pilot::snapshot::{Bounds, Element};
+
+    struct Added;
+    impl Device for Added {
+        type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Infallible> {
+            Ok(Snapshot::new(vec![
+                Element {
+                    label: "Title".into(),
+                    detail: Some("QA-136 net".into()),
+                    editable: true,
+                    bounds: Bounds::from_origin_size(0, 0, 200, 40),
+                },
+                Element {
+                    label: "QA-136 net".into(),
+                    detail: Some("added just now".into()),
+                    editable: false,
+                    bounds: Bounds::from_origin_size(0, 60, 200, 40),
+                },
+            ])
+            .expect("a screen"))
+        }
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
+        }
+    }
+
+    let sure = serde_json::json!({
+        "operation": { "type": "choice", "choice": "done", "confidence": 0.99 },
+        "goal_met": { "type": "score", "score": 1.9, "confidence": 0.9 },
+        "is_error_screen": { "type": "noul", "noul": 0.01 },
+        "check_0": { "type": "noul", "noul": 0.99 },
+    });
+    let mut pilot = Pilot::new(Added, Scripted::new(vec![sure]))
+        .confirming(["The page shows \u{201c}QA-136 net\u{201d}"]);
+
+    assert_eq!(
+        pilot.pursue("Add the task QA-136 net").expect("completes"),
+        Ending::Finished(Outcome::Achieved),
+    );
+}
+
 /// A screen with nothing on it is not evidence that anything was achieved.
 ///
 /// Mid-transition the hierarchy can come back empty. The state then carries no
@@ -280,22 +497,77 @@ fn criteria_that_all_hold_end_the_run_whatever_the_progress_score_says() {
 /// A plan says there is work to do, so criteria that hold before the run has
 /// done anything are not that work done. Measured on GitHub: "the star button
 /// reads Star" held on the unstarred repository, and a run told to star it and
-/// then unstar it ended achieved without touching it. Once the run has acted,
-/// the criteria end it as they would any other.
+/// then unstar it ended achieved without touching it. Acting is not enough to
+/// change that: claims that have held all along were true before the work and
+/// say nothing about it. Measured on a page that was already "People on
+/// INC-0011": one action, and the run ended achieved having done nothing.
 #[test]
-fn a_planned_run_is_not_finished_by_criteria_that_held_before_it_did_anything() {
+fn a_planned_run_is_not_finished_by_criteria_that_have_held_all_along() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted::new(vec![
             serde_json::json!({
-                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
-                "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 }, "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
                 "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
                 "is_error_screen": { "type": "noul", "noul": 0.01 },
                 "check_0": { "type": "noul", "noul": 0.97 },
             }),
             serde_json::json!({
-                "operation": { "type": "choice", "choice": "back", "confidence": 0.99 },
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.97 },
+            }),
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.97 },
+            }),
+        ]),
+    )
+    .following(["Turn Wi-Fi on", "Turn Wi-Fi off again"])
+    .confirming(["Wi-Fi is off"])
+    .limited_to(2);
+
+    let ending = pilot
+        .pursue("turn Wi-Fi on and off again")
+        .expect("it completes");
+
+    assert_eq!(ending, Ending::OutOfSteps { limit: 2 });
+    assert!(
+        pilot
+            .device()
+            .performed
+            .iter()
+            .any(|c| matches!(c, Command::Tap(_))),
+        "the planned work was started: {:?}",
+        pilot.device().performed,
+    );
+}
+
+/// Criteria that held at the start, stopped holding as the work went on, and
+/// hold again have been brought about by it, and end the run as they would
+/// any other.
+#[test]
+fn a_planned_run_is_finished_by_criteria_that_came_back_after_the_work() {
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 }, "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.97 },
+            }),
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 }, "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.03 },
+            }),
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
                 "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
                 "is_error_screen": { "type": "noul", "noul": 0.01 },
                 "check_0": { "type": "noul", "noul": 0.97 },
@@ -310,15 +582,6 @@ fn a_planned_run_is_not_finished_by_criteria_that_held_before_it_did_anything() 
         .expect("it completes");
 
     assert_eq!(ending, Ending::Finished(Outcome::Achieved));
-    assert!(
-        pilot
-            .device()
-            .performed
-            .iter()
-            .any(|c| matches!(c, Command::Tap(_))),
-        "the planned work was started: {:?}",
-        pilot.device().performed,
-    );
 }
 
 /// One criterion holding is not all of them holding. A run asked for two

@@ -452,6 +452,263 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     );
 }
 
+/// A key is matched against a field's own label before anything said about
+/// where the field is: "Decision" is the Decision field's words, not those of
+/// the Why field under a heading that says "Record a decision".
+#[test]
+fn a_key_names_the_field_it_is_the_label_of_not_one_whose_context_holds_it() {
+    use jev_pilot::device::{Command, Device, Performed};
+    use jev_pilot::pilot::{Judge, Pilot, Writing};
+    use jev_pilot::platform::{Android, Platform};
+    use jev_pilot::snapshot::{Bounds, Element, Snapshot};
+    use jev_pilot::step::{StepAnswers, StepQuestions};
+    use std::rc::Rc;
+
+    struct Form(Vec<Command>);
+    impl Device for Form {
+        type Error = std::convert::Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
+            let fields = [
+                "Decision",
+                "Why",
+                "Also considered",
+                "Supersedes (a decision ID, if any)",
+            ];
+            Ok(Snapshot::new(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(n, label)| Element {
+                        label: (*label).into(),
+                        detail: Some("empty, in Record a decision".into()),
+                        editable: true,
+                        bounds: Bounds::from_origin_size(
+                            0,
+                            i32::try_from(n).expect("small") * 40,
+                            100,
+                            30,
+                        ),
+                    })
+                    .collect(),
+            )
+            .expect("a screen"))
+        }
+        fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
+            self.0.push(command.clone());
+            Ok(Performed::Done)
+        }
+    }
+    struct TypesIntoWhy(std::cell::Cell<bool>);
+    impl Judge for TypesIntoWhy {
+        type Error = std::convert::Infallible;
+        fn evaluate(
+            &self,
+            _state: serde_json::Value,
+            _questions: &StepQuestions<'_>,
+        ) -> Result<StepAnswers, Self::Error> {
+            let first = !self.0.replace(true);
+            let operation = if first { "type_text" } else { "done" };
+            Ok(serde_json::from_value(serde_json::json!({
+                "operation": { "type": "choice", "choice": operation, "confidence": 0.99 },
+                "type_field": { "type": "choice", "choice": "A2", "confidence": 0.99 },
+                "goal_met": { "type": "score", "score": if first { 0.2 } else { 1.9 }, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+            }))
+            .expect("parses"))
+        }
+    }
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-key-by-label");
+    let _ = std::fs::remove_dir_all(&dir);
+    let desk = Desk::at(
+        dir,
+        std::sync::mpsc::channel().1,
+        vec![
+            ("Decision".into(), "Isolate web-1".into()),
+            ("Why".into(), "stops spread".into()),
+            ("Also considered".into(), "monitor only".into()),
+        ],
+        Duration::from_millis(20),
+    )
+    .expect("a desk");
+    let desk = Rc::new(desk);
+    let writing = Rc::clone(&desk);
+    let mut pilot = Pilot::new(Form(Vec::new()), TypesIntoWhy(std::cell::Cell::new(false)))
+        .writing_with(move |request: &Writing<'_>| writing.compose(request));
+
+    pilot
+        .pursue("Record the decision")
+        .expect("the run completes");
+
+    let typed: Vec<String> = pilot
+        .device()
+        .0
+        .iter()
+        .filter_map(|command| match command {
+            Command::TypeText { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, ["stops spread"]);
+}
+
+/// A key that is exactly one field's label belongs to that field alone, even
+/// where another field's label holds it; a field no key fits is asked about.
+#[test]
+fn a_key_that_is_one_fields_label_is_not_another_fields_words() {
+    use jev_pilot::snapshot::{Bounds, Element};
+
+    let field = |label: &str| Element {
+        label: label.into(),
+        detail: Some("empty, in Record a decision".into()),
+        editable: true,
+        bounds: Bounds::from_origin_size(0, 0, 100, 30),
+    };
+    let (decision, why, supersedes) = (
+        field("Decision"),
+        field("Why"),
+        field("Supersedes (a decision ID, if any)"),
+    );
+    let fields = [&decision, &why, &supersedes];
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-key-exact");
+    let _ = std::fs::remove_dir_all(&dir);
+    let desk = Desk::at(
+        dir,
+        std::sync::mpsc::channel().1,
+        vec![
+            ("decision".into(), "Isolate web-1".into()),
+            ("Why".into(), "stops spread".into()),
+        ],
+        Duration::from_millis(20),
+    )
+    .expect("a desk");
+
+    assert_eq!(desk.supplied(&decision, &fields), Some("Isolate web-1"));
+    assert_eq!(desk.supplied(&why, &fields), Some("stops spread"));
+    assert_eq!(desk.supplied(&supersedes, &fields), None);
+
+    let account = field("RBGI Account Number");
+    let desk = Desk::at(
+        std::env::temp_dir().join("jev-pilot-test-desk-key-contained"),
+        std::sync::mpsc::channel().1,
+        vec![("account number".into(), "0012".into())],
+        Duration::from_millis(20),
+    )
+    .expect("a desk");
+    assert_eq!(
+        desk.supplied(&account, &[&account]),
+        Some("0012"),
+        "containment still names a field"
+    );
+}
+
+/// Two fields can read the same ("Why — empty"), so a question about what to
+/// type names the field by its number among the fields, as `type_text <n>`
+/// does, and lists them; words given back go into that one field.
+#[test]
+fn a_question_about_what_to_type_names_the_field_by_its_number() {
+    use jev_pilot::device::{Command, Device, Performed};
+    use jev_pilot::pilot::{Judge, Pilot, Writing};
+    use jev_pilot::platform::{Android, Platform};
+    use jev_pilot::snapshot::{Bounds, Element, Snapshot};
+    use jev_pilot::step::{StepAnswers, StepQuestions};
+    use std::rc::Rc;
+
+    struct TwoWhys(Vec<Command>);
+    impl Device for TwoWhys {
+        type Error = std::convert::Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
+            Ok(Snapshot::new(
+                (0..2)
+                    .map(|n| Element {
+                        label: "Why".into(),
+                        detail: Some("empty".into()),
+                        editable: true,
+                        bounds: Bounds::from_origin_size(0, n * 60, 100, 30),
+                    })
+                    .collect(),
+            )
+            .expect("a screen"))
+        }
+        fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
+            self.0.push(command.clone());
+            Ok(Performed::Done)
+        }
+    }
+    struct TypesIntoTheSecond(std::cell::Cell<bool>);
+    impl Judge for TypesIntoTheSecond {
+        type Error = std::convert::Infallible;
+        fn evaluate(
+            &self,
+            _state: serde_json::Value,
+            _questions: &StepQuestions<'_>,
+        ) -> Result<StepAnswers, Self::Error> {
+            let first = !self.0.replace(true);
+            let operation = if first { "type_text" } else { "done" };
+            Ok(serde_json::from_value(serde_json::json!({
+                "operation": { "type": "choice", "choice": operation, "confidence": 0.99 },
+                "type_field": { "type": "choice", "choice": "A2", "confidence": 0.99 },
+                "goal_met": { "type": "score", "score": if first { 0.2 } else { 1.9 }, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+            }))
+            .expect("parses"))
+        }
+    }
+
+    let (dir, sender, desk) = desk("jev-pilot-test-desk-field-number");
+    let reader = std::thread::spawn({
+        let ask = dir.join("ask.json");
+        let answer = dir.join("answer.json");
+        move || {
+            for _ in 0..500 {
+                if let Ok(raw) = std::fs::read_to_string(&ask)
+                    && let Ok(asked) = serde_json::from_str::<serde_json::Value>(&raw)
+                {
+                    std::fs::write(&answer, r#"{"text":"identity issue"}"#).expect("answered");
+                    sender.send(String::new()).expect("nudged");
+                    return asked;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("nothing was asked");
+        }
+    });
+    let desk = Rc::new(desk);
+    let writing = Rc::clone(&desk);
+    let mut pilot = Pilot::new(
+        TwoWhys(Vec::new()),
+        TypesIntoTheSecond(std::cell::Cell::new(false)),
+    )
+    .writing_with(move |request: &Writing<'_>| writing.compose(request));
+
+    pilot.pursue("Give the reason").expect("the run completes");
+    let asked = reader.join().expect("the question was read");
+
+    assert_eq!(asked["kind"], "what_to_type");
+    assert_eq!(asked["field_number"], 1, "{asked}");
+    assert_eq!(
+        asked["fields"],
+        serde_json::json!(["Why — empty", "Why — empty"]),
+        "{asked}"
+    );
+    let typed: Vec<String> = pilot
+        .device()
+        .0
+        .iter()
+        .filter_map(|command| match command {
+            Command::TypeText { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, ["identity issue"]);
+}
+
 /// A step as the loop reports it, with nothing on screen worth recording.
 fn a_step(index: u32) -> jev_pilot::pilot::StepReport<'static> {
     use jev_pilot::judgment::{Confidence, Progress};
@@ -516,6 +773,7 @@ fn a_run_that_ends_leaves_its_ending_on_the_desk() {
         ending: &Ending::OutOfSteps { limit: 3 },
         actions: 2,
         keys: None,
+        spent: None,
     });
 
     let ending: serde_json::Value =
@@ -542,6 +800,7 @@ fn an_ending_says_how_many_keys_went_in() {
         ending: &Ending::OutOfSteps { limit: 3 },
         actions: 3,
         keys: Some(KeysEntered { entered: 3, of: 6 }),
+        spent: None,
     });
 
     let ending: serde_json::Value =
@@ -568,6 +827,7 @@ fn an_ending_with_nothing_done_says_so() {
         ending: &Ending::Finished(Outcome::Achieved),
         actions: 0,
         keys: None,
+        spent: None,
     });
 
     let ending: serde_json::Value =
@@ -777,6 +1037,7 @@ fn an_ended_run_is_over_with_its_ending_and_its_steps() {
         ending: &Ending::OutOfSteps { limit: 1 },
         actions: 1,
         keys: None,
+        spent: None,
     });
 
     let DeskState::Over(how) = attendant.standing() else {
@@ -785,6 +1046,55 @@ fn an_ended_run_is_over_with_its_ending_and_its_steps() {
     assert!(how.contains("ending : OutOfSteps { limit: 1 }"), "{how}");
     let steps = attendant.steps().expect("steps");
     assert!(steps.contains("\"step\":1"), "{steps}");
+}
+
+/// A run that ends without its goal says on the desk how its steps went and
+/// which claims were last judged false, beside its ending.
+#[test]
+fn an_unfinished_run_says_how_its_steps_went_and_what_still_failed() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+    use jev_pilot::pilot::{Ending, Spent};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-spent");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let desk = Desk::at(dir.clone(), typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 5 },
+        actions: 1,
+        keys: None,
+        spent: Some(&Spent {
+            steps: 6,
+            waits: 2,
+            verdicts_refused: 3,
+            unmet: vec!["The page shows \"Entities and how they relate\"".into()],
+        }),
+    });
+
+    let DeskState::Over(how) = attendant.standing() else {
+        panic!("it is over");
+    };
+    assert!(how.contains("ending : OutOfSteps { limit: 5 }"), "{how}");
+    assert!(
+        how.contains("spent  : 6 steps: 2 waited, 3 verdicts refused"),
+        "{how}"
+    );
+    assert!(
+        how.contains("unmet  : The page shows \"Entities and how they relate\""),
+        "{how}"
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("written"))
+            .expect("json");
+    assert_eq!(
+        record["spent"],
+        serde_json::json!({"steps": 6, "waits": 2, "verdicts_refused": 3})
+    );
+    assert_eq!(
+        record["unmet"],
+        serde_json::json!(["The page shows \"Entities and how they relate\""])
+    );
 }
 
 /// A question taken away because nobody will answer it (the run was stopped)
