@@ -251,8 +251,11 @@ impl Desk {
             );
             return Ok(text.into());
         }
+        let number = request.number.map_or_else(String::new, |n| {
+            format!(" (field {n} of the fields offered)")
+        });
         let prompt = format!(
-            "\n  \u{2500}\u{2500} step {}: what should go in {}?\n     goal: {}\n     text: ",
+            "\n  \u{2500}\u{2500} step {}: what should go in {}{number}?\n     goal: {}\n     text: ",
             request.step,
             request.field.describe(),
             request.goal,
@@ -263,6 +266,10 @@ impl Desk {
                 "step": request.step,
                 "goal": request.goal,
                 "field": request.field.describe(),
+                // Two fields can read the same, so the field is also named by
+                // where it comes among them; the words go into it alone.
+                "field_number": request.number,
+                "fields": request.offered,
                 "previous_action": request.previous,
                 "rows": request.rows,
             }),

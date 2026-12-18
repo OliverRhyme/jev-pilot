@@ -758,7 +758,10 @@ handed to you, and you answer it with `answer_run`, naming an operation it \
 listed and a row it showed you. An operation it did not offer, or a row it \
 does not have, is refused and you are asked again. You are the second opinion \
 here, so read what it is asking rather than guessing; it stopped precisely \
-because the obvious answer was not obvious.
+because the obvious answer was not obvious. A `what_to_type` question names \
+its field by `field_number` among `fields`, since two fields can read the \
+same; answer it with `text` alone and the words go into that field. To put \
+them in another field, answer `type_text` with that field's number.
 
 If a call comes back saying the run is still working, it has only handed your \
 time back — the run is untouched. Call `run_status` to see where it has got \
