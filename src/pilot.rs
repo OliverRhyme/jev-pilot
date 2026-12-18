@@ -1458,6 +1458,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             self.waited_for_it_to_draw(app.as_ref())?;
         }
         let launcher = self.device.home_screen_app();
+        // Whether every criterion has held on every step so far. Claims true
+        // before the work began, and never false since, say nothing about it.
+        let mut held_all_along = true;
         // One more than the budget: the last pass only looks. A run whose
         // final step did the job would otherwise report running out, which
         // reads the same as getting nowhere.
@@ -1627,6 +1630,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             timing.judged_ms = elapsed_ms(judging);
             let mut answers = answers?;
             discount_typed(&mut answers, &self.criteria, &snapshot);
+            if answers.unmet(&self.criteria, self.certainty).is_some() {
+                held_all_along = false;
+            }
             let told = Told {
                 index,
                 snapshot: &snapshot,
@@ -1719,7 +1725,11 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             // score above remains the only word on it.
             //
             // A plan says there is work to do, so with one, criteria that hold
-            // before the run has done anything are not that work done.
+            // before the run has done anything are not that work done, and
+            // nor are criteria that have held on every step since: they were
+            // true before the work began. Measured on a page that was already
+            // "People on INC-0011": one action, and the run ended achieved
+            // having done nothing.
             // Measured on GitHub: "the star button reads Star" held on the
             // unstarred repository, and a run told to star it and then unstar
             // it ended achieved without touching it. Without a plan, a screen
@@ -1728,7 +1738,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             if !blind
                 && !keys_unfinished
                 && !self.criteria.is_empty()
-                && (self.plan.is_empty() || self.acted > 0)
+                && (self.plan.is_empty() || (self.acted > 0 && !held_all_along))
                 && answers.unmet(&self.criteria, self.certainty).is_none()
             {
                 self.report(&told, &timing, None, false);

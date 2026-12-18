@@ -458,9 +458,15 @@ the run: *"Declared the goal done, but that was rejected: … was not true."*
 
 When every criterion holds, the run ends there, achieved, whatever the model
 chose next, except that a run given a plan (`following`, or `--then`) must first
-have done something, because criteria that held before any of the plan's work
-was done (a star button reading "Star" before a star-then-unstar) say nothing
-about it.
+have done something, and the criteria must have stopped holding at some point
+since it began: criteria that held before any of the plan's work was done (a
+star button reading "Star" before a star-then-unstar) say nothing about it, and
+nor do criteria that have held on every step since. Such a run can still finish
+on a `done` that passes every check.
+
+A field's contents never confirm a claim by themselves: a claim whose quoted
+words are on screen only inside a field (`The page shows "QA-136 net"` with
+those words typed into Title) is not taken as holding.
 
 A run given keys to press (`entering_keys`, or `--keys`) is not finished while
 the keypad is waiting for more of them, whatever the criteria or the model say:
