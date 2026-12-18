@@ -232,6 +232,12 @@ pub struct Writing<'w> {
     pub rows: &'w [String],
     /// What the previous step did, if there was one.
     pub previous: Option<&'w str>,
+    /// Where the field comes among `offered`, counting from 0, when it is a
+    /// field of the screen rather than a prompt's question.
+    pub number: Option<usize>,
+    /// The fields the screen offers to type into, in the order `number`
+    /// counts.
+    pub offered: &'w [String],
 }
 
 /// Writes the text a System One model cannot.
@@ -1816,6 +1822,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     let field = snapshot
                         .resolve(into)
                         .map_err(|stale| RunError::Unreachable(TapError::Stale(stale)))?;
+                    let offered: Vec<String> = catalog
+                        .fields_offered()
+                        .map(|(_, text)| text.to_owned())
+                        .collect();
                     let asking = std::time::Instant::now();
                     let text = self
                         .composer
@@ -1825,6 +1835,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             field,
                             rows: &rows,
                             previous: previous.as_deref(),
+                            number: catalog.field_number(into),
+                            offered: &offered,
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);
@@ -1886,6 +1898,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             field: &asked,
                             rows: &rows,
                             previous: previous.as_deref(),
+                            number: None,
+                            offered: &[],
                         })
                         .map_err(RunError::Composition);
                     timing.waited_since(asking);

@@ -452,6 +452,110 @@ fn a_prompt_takes_its_words_from_the_text_supplied_for_a_matching_key() {
     );
 }
 
+/// Two fields can read the same ("Why — empty"), so a question about what to
+/// type names the field by its number among the fields, as `type_text <n>`
+/// does, and lists them; words given back go into that one field.
+#[test]
+fn a_question_about_what_to_type_names_the_field_by_its_number() {
+    use jev_pilot::device::{Command, Device, Performed};
+    use jev_pilot::pilot::{Judge, Pilot, Writing};
+    use jev_pilot::platform::{Android, Platform};
+    use jev_pilot::snapshot::{Bounds, Element, Snapshot};
+    use jev_pilot::step::{StepAnswers, StepQuestions};
+    use std::rc::Rc;
+
+    struct TwoWhys(Vec<Command>);
+    impl Device for TwoWhys {
+        type Error = std::convert::Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Self::Error> {
+            Ok(Snapshot::new(
+                (0..2)
+                    .map(|n| Element {
+                        label: "Why".into(),
+                        detail: Some("empty".into()),
+                        editable: true,
+                        bounds: Bounds::from_origin_size(0, n * 60, 100, 30),
+                    })
+                    .collect(),
+            )
+            .expect("a screen"))
+        }
+        fn perform(&mut self, command: &Command) -> Result<Performed, Self::Error> {
+            self.0.push(command.clone());
+            Ok(Performed::Done)
+        }
+    }
+    struct TypesIntoTheSecond(std::cell::Cell<bool>);
+    impl Judge for TypesIntoTheSecond {
+        type Error = std::convert::Infallible;
+        fn evaluate(
+            &self,
+            _state: serde_json::Value,
+            _questions: &StepQuestions<'_>,
+        ) -> Result<StepAnswers, Self::Error> {
+            let first = !self.0.replace(true);
+            let operation = if first { "type_text" } else { "done" };
+            Ok(serde_json::from_value(serde_json::json!({
+                "operation": { "type": "choice", "choice": operation, "confidence": 0.99 },
+                "type_field": { "type": "choice", "choice": "A2", "confidence": 0.99 },
+                "goal_met": { "type": "score", "score": if first { 0.2 } else { 1.9 }, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+            }))
+            .expect("parses"))
+        }
+    }
+
+    let (dir, sender, desk) = desk("jev-pilot-test-desk-field-number");
+    let reader = std::thread::spawn({
+        let ask = dir.join("ask.json");
+        let answer = dir.join("answer.json");
+        move || {
+            for _ in 0..500 {
+                if let Ok(raw) = std::fs::read_to_string(&ask)
+                    && let Ok(asked) = serde_json::from_str::<serde_json::Value>(&raw)
+                {
+                    std::fs::write(&answer, r#"{"text":"identity issue"}"#).expect("answered");
+                    sender.send(String::new()).expect("nudged");
+                    return asked;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("nothing was asked");
+        }
+    });
+    let desk = Rc::new(desk);
+    let writing = Rc::clone(&desk);
+    let mut pilot = Pilot::new(
+        TwoWhys(Vec::new()),
+        TypesIntoTheSecond(std::cell::Cell::new(false)),
+    )
+    .writing_with(move |request: &Writing<'_>| writing.compose(request));
+
+    pilot.pursue("Give the reason").expect("the run completes");
+    let asked = reader.join().expect("the question was read");
+
+    assert_eq!(asked["kind"], "what_to_type");
+    assert_eq!(asked["field_number"], 1, "{asked}");
+    assert_eq!(
+        asked["fields"],
+        serde_json::json!(["Why — empty", "Why — empty"]),
+        "{asked}"
+    );
+    let typed: Vec<String> = pilot
+        .device()
+        .0
+        .iter()
+        .filter_map(|command| match command {
+            Command::TypeText { text, .. } => Some(text.to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(typed, ["identity issue"]);
+}
+
 /// A step as the loop reports it, with nothing on screen worth recording.
 fn a_step(index: u32) -> jev_pilot::pilot::StepReport<'static> {
     use jev_pilot::judgment::{Confidence, Progress};

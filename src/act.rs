@@ -1432,6 +1432,16 @@ impl Catalog {
         self.targets.iter().map(|(id, _, text)| (*id, &**text))
     }
 
+    /// Where a field comes among the fields this screen offers, counting
+    /// from 0: the number `type_text <n>` takes, and the one a question about
+    /// what to type names it by, since two fields can read the same.
+    #[must_use]
+    pub fn field_number(&self, field: ElementRef) -> Option<usize> {
+        self.fields
+            .iter()
+            .position(|(_, handle, _)| *handle == field)
+    }
+
     /// The fields this screen offers, keyed as the Choice offers them.
     pub fn fields_offered(&self) -> impl Iterator<Item = (OptionId, &str)> {
         self.fields.iter().map(|(id, _, text)| (*id, &**text))
