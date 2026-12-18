@@ -149,6 +149,109 @@ fn the_failed_check_is_carried_into_the_next_step() {
     );
 }
 
+/// Words the run typed into a field are not the page showing them. Measured
+/// on a form that adds a task: `The page shows "QA-136 net"` was judged true
+/// as soon as the title field held it, and the run ended achieved with
+/// nothing submitted.
+#[test]
+fn a_claim_is_not_confirmed_by_words_only_a_field_holds() {
+    use jev_pilot::snapshot::{Bounds, Element};
+
+    struct Form;
+    impl Device for Form {
+        type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Infallible> {
+            Ok(Snapshot::new(vec![
+                Element {
+                    label: "Title".into(),
+                    detail: Some("QA-136 net".into()),
+                    editable: true,
+                    bounds: Bounds::from_origin_size(0, 0, 200, 40),
+                },
+                Element {
+                    label: "Add a task".into(),
+                    detail: None,
+                    editable: false,
+                    bounds: Bounds::from_origin_size(0, 60, 200, 40),
+                },
+            ])
+            .expect("a screen"))
+        }
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
+        }
+    }
+
+    let sure = || {
+        serde_json::json!({
+            "operation": { "type": "choice", "choice": "done", "confidence": 0.99 },
+            "goal_met": { "type": "score", "score": 1.9, "confidence": 0.9 },
+            "is_error_screen": { "type": "noul", "noul": 0.01 },
+            "check_0": { "type": "noul", "noul": 0.99 },
+        })
+    };
+    let mut pilot = Pilot::new(Form, Scripted::new(vec![sure(), sure()]))
+        .confirming(["The page shows \"QA-136 net\""])
+        .limited_to(1);
+
+    assert_eq!(
+        pilot.pursue("Add the task QA-136 net").expect("completes"),
+        Ending::OutOfSteps { limit: 1 },
+    );
+}
+
+/// The same words shown by the page as well as held by a field confirm the
+/// claim as usual: only words nothing but a field holds are taken back.
+#[test]
+fn a_claim_is_confirmed_by_words_the_page_shows_beside_a_field() {
+    use jev_pilot::snapshot::{Bounds, Element};
+
+    struct Added;
+    impl Device for Added {
+        type Error = Infallible;
+        fn platform(&self) -> &dyn Platform {
+            &Android
+        }
+        fn observe(&mut self) -> Result<Snapshot, Infallible> {
+            Ok(Snapshot::new(vec![
+                Element {
+                    label: "Title".into(),
+                    detail: Some("QA-136 net".into()),
+                    editable: true,
+                    bounds: Bounds::from_origin_size(0, 0, 200, 40),
+                },
+                Element {
+                    label: "QA-136 net".into(),
+                    detail: Some("added just now".into()),
+                    editable: false,
+                    bounds: Bounds::from_origin_size(0, 60, 200, 40),
+                },
+            ])
+            .expect("a screen"))
+        }
+        fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+            Ok(Performed::Done)
+        }
+    }
+
+    let sure = serde_json::json!({
+        "operation": { "type": "choice", "choice": "done", "confidence": 0.99 },
+        "goal_met": { "type": "score", "score": 1.9, "confidence": 0.9 },
+        "is_error_screen": { "type": "noul", "noul": 0.01 },
+        "check_0": { "type": "noul", "noul": 0.99 },
+    });
+    let mut pilot = Pilot::new(Added, Scripted::new(vec![sure]))
+        .confirming(["The page shows \u{201c}QA-136 net\u{201d}"]);
+
+    assert_eq!(
+        pilot.pursue("Add the task QA-136 net").expect("completes"),
+        Ending::Finished(Outcome::Achieved),
+    );
+}
+
 /// A screen with nothing on it is not evidence that anything was achieved.
 ///
 /// Mid-transition the hierarchy can come back empty. The state then carries no
