@@ -446,6 +446,112 @@ fn node_keys_name_the_node_and_its_document() {
     assert_eq!(node(&read, "button", "Inside frame").key.as_str(), "27:2");
 }
 
+mod tasks {
+    use serde_json::Value;
+
+    pub const FRAME: &str = "E58C723967D97170299B599815933FF6";
+
+    pub fn load(name: &str) -> Value {
+        let path = format!(
+            "{}/tests/fixtures/cdp/tasks/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).expect("fixture is JSON")
+    }
+}
+
+/// A page that lists four tasks in a table, each row with a reason field and a
+/// button, and a line of links with separators between them, as Chrome 143
+/// read it (`tests/fixtures/cdp/tasks/record.mjs` serves the page).
+fn tasks_snapshot() -> jev_pilot::snapshot::Snapshot {
+    let raw = RawRead {
+        frame_tree: tasks::load("frame-tree"),
+        ax_trees: vec![(tasks::FRAME.into(), tasks::load("ax-0"))],
+        snapshot: tasks::load("snapshot"),
+        layout_metrics: tasks::load("layout-metrics"),
+        targets: tasks::load("targets"),
+    };
+    let mut owned = OwnedTabs::default();
+    owned.start_on(tasks::FRAME, true);
+    let read = translate(&raw, tasks::FRAME, &owned, &mut Loaders::default()).expect("translates");
+    jev_pilot::platform::browser::Browser::default().snapshot_from(&read)
+}
+
+/// Chrome names a table cell after the text inside it, and that name is not
+/// said by anything else, so the cell's text is the page's words.
+#[test]
+fn the_screen_says_what_table_cells_hold() {
+    let snapshot = tasks_snapshot();
+    let said: Vec<String> = snapshot.notices().map(ToString::to_string).collect();
+
+    for words in [
+        "Task",
+        "Title",
+        "T-002",
+        "Check edge DNS",
+        "T-003",
+        "Rotate signing keys",
+    ] {
+        assert!(said.iter().any(|s| s == words), "{words:?} not in {said:?}");
+    }
+}
+
+#[test]
+fn separators_between_links_are_not_said() {
+    let snapshot = tasks_snapshot();
+    let said: Vec<String> = snapshot.notices().map(ToString::to_string).collect();
+
+    assert!(
+        said.iter().all(|s| s.chars().any(char::is_alphanumeric)),
+        "{said:?}"
+    );
+}
+
+/// One form per table row makes look-alike rows; the other cells of the row
+/// they sit on are what tells them apart, however many rows the table has.
+#[test]
+fn a_row_in_a_table_row_takes_that_rows_cells_as_context() {
+    let snapshot = tasks_snapshot();
+    let details: Vec<(String, Option<String>)> = snapshot
+        .refs()
+        .filter(|(_, e)| matches!(&*e.label, "Why" | "Reassign"))
+        .map(|(_, e)| {
+            (
+                e.label.to_string(),
+                e.detail.as_ref().map(ToString::to_string),
+            )
+        })
+        .collect();
+
+    let detail = |label: &str, nth: usize| {
+        details
+            .iter()
+            .filter(|(l, _)| l == label)
+            .nth(nth)
+            .and_then(|(_, d)| d.clone())
+            .unwrap_or_default()
+    };
+    assert!(
+        detail("Why", 0).ends_with("in T-002 Check edge DNS"),
+        "{details:?}"
+    );
+    assert!(
+        detail("Why", 1).ends_with("in T-003 Rotate signing keys"),
+        "{details:?}"
+    );
+    assert_eq!(
+        detail("Reassign", 0),
+        "in T-002 Check edge DNS",
+        "{details:?}"
+    );
+    assert_eq!(
+        detail("Reassign", 1),
+        "in T-003 Rotate signing keys",
+        "{details:?}"
+    );
+}
+
 // The engine, over the scripted wire.
 
 use jev_pilot::act::Direction;

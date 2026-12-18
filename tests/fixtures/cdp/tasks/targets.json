@@ -1,0 +1,22 @@
+{
+ "targetInfos": [
+  {
+   "targetId": "E58C723967D97170299B599815933FF6",
+   "type": "page",
+   "title": "Tasks",
+   "url": "http://127.0.0.1:40831/tasks",
+   "attached": true,
+   "canAccessOpener": false,
+   "browserContextId": "DC29CD4C4F0F0BF25F68B112B3278E81"
+  },
+  {
+   "targetId": "4BA2902F772F75931B59C3986E2979A2",
+   "type": "page",
+   "title": "about:blank",
+   "url": "about:blank",
+   "attached": false,
+   "canAccessOpener": false,
+   "browserContextId": "DC29CD4C4F0F0BF25F68B112B3278E81"
+  }
+ ]
+}
