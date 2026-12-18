@@ -10,7 +10,7 @@
 //! way every time.
 
 use super::Platform;
-use super::page::{Checked, NodeStates, PageBox, PageNode, PageRead};
+use super::page::{Checked, DATE_ROLES, NodeStates, PageBox, PageNode, PageRead};
 use crate::act::Operation;
 use crate::snapshot::{Bounds, Dialog, DialogKind, Element, MAX_ELEMENTS, NodeKey, Snapshot, Tab};
 use std::collections::HashMap;
@@ -319,7 +319,8 @@ impl<'a> Page<'a> {
         };
         let role = role_node.role.as_ref();
         let states = role_node.states;
-        let actionable = ACTIONABLE_ROLES.contains(&lower(role).as_str());
+        let actionable = ACTIONABLE_ROLES.contains(&lower(role).as_str())
+            || DATE_ROLES.iter().any(|d| d.eq_ignore_ascii_case(role));
         let named = !name.trim().is_empty();
         if !(actionable || node.clickable || (states.focusable && named)) {
             return None;
@@ -678,8 +679,9 @@ impl Words {
             .map(|d| clip(&squash(d), ROW_CHARS))
             .filter(|d| !d.is_empty());
         let select = role == "combobox" && !states.editable && !node.options.is_empty();
+        let date = DATE_ROLES.iter().any(|d| d.eq_ignore_ascii_case(&role));
         let editable =
-            select || states.editable || matches!(role.as_str(), "textbox" | "searchbox");
+            select || date || states.editable || matches!(role.as_str(), "textbox" | "searchbox");
 
         if !editable {
             let label = if name.is_empty() {
@@ -735,7 +737,7 @@ impl Words {
             label,
             detail,
             editable: true,
-            field_only: select,
+            field_only: select || date,
         })
     }
 }

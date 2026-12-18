@@ -1,0 +1,21 @@
+{
+ "frameTree": {
+  "frame": {
+   "id": "026C2F5FECDFFA9E0AE0DF12A3DFDAA7",
+   "loaderId": "81581A8D1A00ADB25DC24B3F9E5257EA",
+   "url": "http://127.0.0.1:45623/grant",
+   "domainAndRegistry": "",
+   "securityOrigin": "http://127.0.0.1:45623",
+   "securityOriginDetails": {
+    "isLocalhost": true
+   },
+   "mimeType": "text/html",
+   "adFrameStatus": {
+    "adFrameType": "none"
+   },
+   "secureContextType": "SecureLocalhost",
+   "crossOriginIsolatedContextType": "NotIsolated",
+   "gatedAPIFeatures": []
+  }
+ }
+}
