@@ -995,20 +995,21 @@ impl<W: Wire> CdpEngine<W> {
             return Ok(());
         };
         let described = self.call("DOM.describeNode", json!({"backendNodeId": parts.backend}));
-        let is_select = match &described {
-            Ok(d) => d
-                .pointer("/node/nodeName")
-                .and_then(Value::as_str)
-                .is_some_and(|n| n.eq_ignore_ascii_case("SELECT")),
+        let set_whole = match &described {
+            Ok(d) => input::set_whole(d),
             Err(Stop::Dialog) => return Err(Stop::Dialog),
-            Err(Stop::Failed(_)) => false,
+            Err(Stop::Failed(_)) => None,
         };
-        if is_select {
+        if let Some(kind) = set_whole {
+            let nothing = match kind {
+                input::SetWhole::Select => "nothing was chosen",
+                input::SetWhole::Date => "nothing was set",
+            };
             // Checked as a tap is, though nothing is clicked: on a page that
             // has been replaced the node id may name another control, and one
             // that is covered is not one a person could change.
             if let Err(reason) = self.aim(at, node)? {
-                self.outcome = Some(format!("nothing was chosen: {reason}").into());
+                self.outcome = Some(format!("{nothing}: {reason}").into());
                 self.refused = true;
                 return Ok(());
             }
@@ -1022,13 +1023,19 @@ impl<W: Wire> CdpEngine<W> {
                 "Runtime.callFunctionOn",
                 json!({
                     "objectId": object,
-                    "functionDeclaration": input::SELECT_OPTION,
+                    "functionDeclaration": match kind {
+                        input::SetWhole::Select => input::SELECT_OPTION,
+                        input::SetWhole::Date => input::SET_VALUE,
+                    },
                     "arguments": [{"value": text}],
                     "returnByValue": true,
                 }),
             )?;
             let value = answer.pointer("/result/value").cloned().unwrap_or_default();
-            self.outcome = Some(input::select_outcome(&value, text));
+            self.outcome = Some(match kind {
+                input::SetWhole::Select => input::select_outcome(&value, text),
+                input::SetWhole::Date => input::set_outcome(&value, text),
+            });
             return Ok(());
         }
         if let Err(reason) = self.press(at, node)? {
