@@ -144,6 +144,11 @@ pub struct StartArgs {
     /// raised the right tap from 0.16 to 0.91. Name the screens' own words —
     /// "Tap Confirm to look up the account", "Select the source account".
     pub plan: Option<Vec<String>>,
+    /// Items the goal says to leave alone, as they are named on screen
+    /// ("P-001"). A row naming one, ignoring case, is never acted on by the
+    /// run's own choice: it asks you instead. Say "leave P-001 alone" here,
+    /// not only in the goal, where code cannot see it.
+    pub avoid: Option<Vec<String>>,
     /// Keys to press in order on a keypad, such as a PIN ("246810"). The run
     /// keeps count of what it has pressed and names the next key, rather than
     /// leaving the model to count. A PIN kept in the Keychain is given as
@@ -260,6 +265,7 @@ impl StartArgs {
             accept,
             text,
             plan,
+            avoid,
             keys,
             steps,
             floor,
@@ -284,6 +290,7 @@ impl StartArgs {
                 .map(|(field, words)| (field.into(), words.into()))
                 .collect(),
             plan: plan.unwrap_or_default(),
+            avoid: avoid.unwrap_or_default(),
             keys,
             ..RunRequest::new(goal)
         };
@@ -709,7 +716,10 @@ against the next unfinished step, which is far easier than finding its place \
 in one long sentence. Look at each screen the first time through: a lookup \
 button or a source-account picker the goal never mentions is where a run \
 stops. Put what to type in `text`, and a PIN in `keys` ('246810'): the run \
-counts the keys itself and names the next one.
+counts the keys itself and names the next one. Name whatever the goal says to \
+leave alone in `avoid` ('P-001'): a row naming it is asked about, never \
+touched. Once every step of the plan looks done, the run asks you before it \
+acts any further.
 
 WRITING `accept`. These are what must hold before success is believed, and \
 they are checked against the screen as read. Write them about text that is \
