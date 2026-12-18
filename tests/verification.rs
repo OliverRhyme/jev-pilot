@@ -497,22 +497,77 @@ fn criteria_that_all_hold_end_the_run_whatever_the_progress_score_says() {
 /// A plan says there is work to do, so criteria that hold before the run has
 /// done anything are not that work done. Measured on GitHub: "the star button
 /// reads Star" held on the unstarred repository, and a run told to star it and
-/// then unstar it ended achieved without touching it. Once the run has acted,
-/// the criteria end it as they would any other.
+/// then unstar it ended achieved without touching it. Acting is not enough to
+/// change that: claims that have held all along were true before the work and
+/// say nothing about it. Measured on a page that was already "People on
+/// INC-0011": one action, and the run ended achieved having done nothing.
 #[test]
-fn a_planned_run_is_not_finished_by_criteria_that_held_before_it_did_anything() {
+fn a_planned_run_is_not_finished_by_criteria_that_have_held_all_along() {
     let mut pilot = Pilot::new(
         Fake::default(),
         Scripted::new(vec![
             serde_json::json!({
-                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
-                "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 }, "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
                 "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
                 "is_error_screen": { "type": "noul", "noul": 0.01 },
                 "check_0": { "type": "noul", "noul": 0.97 },
             }),
             serde_json::json!({
-                "operation": { "type": "choice", "choice": "back", "confidence": 0.99 },
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.97 },
+            }),
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.97 },
+            }),
+        ]),
+    )
+    .following(["Turn Wi-Fi on", "Turn Wi-Fi off again"])
+    .confirming(["Wi-Fi is off"])
+    .limited_to(2);
+
+    let ending = pilot
+        .pursue("turn Wi-Fi on and off again")
+        .expect("it completes");
+
+    assert_eq!(ending, Ending::OutOfSteps { limit: 2 });
+    assert!(
+        pilot
+            .device()
+            .performed
+            .iter()
+            .any(|c| matches!(c, Command::Tap(_))),
+        "the planned work was started: {:?}",
+        pilot.device().performed,
+    );
+}
+
+/// Criteria that held at the start, stopped holding as the work went on, and
+/// hold again have been brought about by it, and end the run as they would
+/// any other.
+#[test]
+fn a_planned_run_is_finished_by_criteria_that_came_back_after_the_work() {
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 }, "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.97 },
+            }),
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 }, "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "is_error_screen": { "type": "noul", "noul": 0.01 },
+                "check_0": { "type": "noul", "noul": 0.03 },
+            }),
+            serde_json::json!({
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
                 "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
                 "is_error_screen": { "type": "noul", "noul": 0.01 },
                 "check_0": { "type": "noul", "noul": 0.97 },
@@ -527,15 +582,6 @@ fn a_planned_run_is_not_finished_by_criteria_that_held_before_it_did_anything() 
         .expect("it completes");
 
     assert_eq!(ending, Ending::Finished(Outcome::Achieved));
-    assert!(
-        pilot
-            .device()
-            .performed
-            .iter()
-            .any(|c| matches!(c, Command::Tap(_))),
-        "the planned work was started: {:?}",
-        pilot.device().performed,
-    );
 }
 
 /// One criterion holding is not all of them holding. A run asked for two
