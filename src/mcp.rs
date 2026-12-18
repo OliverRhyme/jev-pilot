@@ -819,6 +819,14 @@ waits forty seconds for the click.
 - If the attach is refused (Cancel was chosen, or Chrome had no window open), \
 say so to the owner and stop. Never retry: each retry raises another dialog.
 
+Passkeys over DevTools: Chrome tears down a tab's WebAuthn virtual \
+authenticator whenever any DevTools session lets go of that tab, whoever \
+added it, and every look and every run lets go when it ends. If you answer \
+passkey prompts with a virtual authenticator from a session of your own \
+(WebAuthn.enable, then WebAuthn.addVirtualAuthenticator), add it after your \
+last look at the tab and just before start_run: a run attaching does not \
+disturb it, and it lasts until the run ends. Add it again for the next run.
+
 In extension and attach mode, page text from the owner's signed-in sessions \
 goes to the model, as screen text does on a phone. Only tabs the run opened or \
 started on are described. ",

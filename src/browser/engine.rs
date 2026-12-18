@@ -1352,6 +1352,11 @@ impl<W: Wire> BrowserEngine for CdpEngine<W> {
     }
 }
 
+/// Letting go of a tab also tears down its WebAuthn virtual authenticator,
+/// whoever added it: Chromium's handler disables the tab's virtual
+/// environment as any DevTools session goes away. A socket closed without
+/// detaching does the same, so it cannot be avoided here; FIELD-NOTES.md says
+/// what a caller holding one does instead.
 impl<W: Wire> Drop for CdpEngine<W> {
     fn drop(&mut self) {
         let _ = self.connection.send(

@@ -531,3 +531,28 @@ reading of it has been the same, not how long since an event.
 Found by CI on a Mac, and not about iOS: the desk wrote `ask.json` in place, so
 whoever watched the folder could read it empty in the moment before its words
 were there. Every file on the desk is now put there whole.
+
+---
+
+## 2026-12-18 — Browser, a passkey prompt in attach mode (chrome-headless-shell 143, Linux)
+
+A caller answered passkey prompts with a WebAuthn virtual authenticator added
+from its own DevTools session. Once jev-pilot had been on the tab, the page's
+`navigator.credentials.create()` waited for ever, and the caller's
+`WebAuthn.getCredentials` failed with "The Virtual Authenticator Environment
+has not been enabled for this session". jev-pilot never calls `WebAuthn.*`.
+
+Replaying a run's calls one at a time from a second connection showed the
+cause. Attaching, `Page.enable`, reads, the isolated world, hit tests and
+mouse events all left the authenticator alone. The first
+`Target.detachFromTarget` of any other session on the tab took it away, and
+so did closing that session's socket without detaching. Chromium's
+`WebAuthnHandler::Disable` runs as every session goes away and disables the
+virtual environment for the tab's frame tree node, whether or not that
+session enabled it (`content/browser/devtools/protocol/webauthn_handler.cc`).
+So the authenticator was lost "at the start" of a run because the `observe`
+before it had let go of the tab, and it would be lost at the end of any run.
+
+Nothing a run does can keep it: a process that exits lets go. What works is
+adding the authenticator after the last look and just before the run starts,
+and again for the next run. The README and the MCP guidance say so.
