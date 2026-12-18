@@ -1,0 +1,21 @@
+{
+ "frameTree": {
+  "frame": {
+   "id": "B06DCD68CB5A96DBB67B1BABC0C959AE",
+   "loaderId": "804ACA88584EFF05D93FDEFAF288E06B",
+   "url": "http://127.0.0.1:32965/attach",
+   "domainAndRegistry": "",
+   "securityOrigin": "http://127.0.0.1:32965",
+   "securityOriginDetails": {
+    "isLocalhost": true
+   },
+   "mimeType": "text/html",
+   "adFrameStatus": {
+    "adFrameType": "none"
+   },
+   "secureContextType": "SecureLocalhost",
+   "crossOriginIsolatedContextType": "NotIsolated",
+   "gatedAPIFeatures": []
+  }
+ }
+}

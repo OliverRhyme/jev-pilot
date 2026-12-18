@@ -552,6 +552,68 @@ fn a_row_in_a_table_row_takes_that_rows_cells_as_context() {
     );
 }
 
+mod members {
+    use serde_json::Value;
+
+    pub const FRAME: &str = "B06DCD68CB5A96DBB67B1BABC0C959AE";
+
+    pub fn load(name: &str) -> Value {
+        let path = format!(
+            "{}/tests/fixtures/cdp/members/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        serde_json::from_str(&text).expect("fixture is JSON")
+    }
+}
+
+/// A form that picks people from a table, each row with a checkbox and a
+/// drop-down that have no label of their own, as Chrome 143 read it
+/// (`tests/fixtures/cdp/members/record.mjs`).
+fn members_snapshot() -> jev_pilot::snapshot::Snapshot {
+    let raw = RawRead {
+        frame_tree: members::load("frame-tree"),
+        ax_trees: vec![(members::FRAME.into(), members::load("ax-0"))],
+        snapshot: members::load("snapshot"),
+        layout_metrics: members::load("layout-metrics"),
+        targets: members::load("targets"),
+    };
+    let mut owned = OwnedTabs::default();
+    owned.start_on(members::FRAME, true);
+    let read =
+        translate(&raw, members::FRAME, &owned, &mut Loaders::default()).expect("translates");
+    jev_pilot::platform::browser::Browser::default().snapshot_from(&read)
+}
+
+/// A control with no label of its own in a table is named by its column, and
+/// told apart by the other cells of its row; a cell that only holds another
+/// control's value says nothing about which item the row is.
+#[test]
+fn an_unlabelled_control_in_a_table_is_named_by_its_column_and_row() {
+    let snapshot = members_snapshot();
+    let rows: Vec<(String, Option<String>)> = snapshot
+        .refs()
+        .map(|(_, e)| {
+            (
+                e.label.to_string(),
+                e.detail.as_ref().map(ToString::to_string),
+            )
+        })
+        .collect();
+    let has = |label: &str, detail: &str| {
+        assert!(
+            rows.iter()
+                .any(|(l, d)| l == label && d.as_deref() == Some(detail)),
+            "no {label:?} — {detail:?} in {rows:#?}"
+        );
+    };
+
+    has("Joins", "not checked, in zed6");
+    has("Joins", "checked, in amy3");
+    has("Role", "responder (options: responder, observer), in zed6");
+    has("Role", "observer (options: responder, observer), in amy3");
+}
+
 // The engine, over the scripted wire.
 
 use jev_pilot::act::Direction;
