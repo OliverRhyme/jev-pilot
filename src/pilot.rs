@@ -1713,7 +1713,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 )
                 .map_err(RunError::Judge);
             timing.judged_ms = elapsed_ms(judging);
-            let answers = answers?;
+            let mut answers = answers?;
+            discount_typed(&mut answers, &self.criteria, &snapshot);
             self.spent.steps = index;
             self.spent.unmet = answers
                 .failing(&self.criteria, self.certainty)
@@ -2225,6 +2226,70 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         }
         Ok(Ending::OutOfSteps { limit: self.limit })
     }
+}
+
+/// Take back a yes to any claim whose quoted words are on screen only as
+/// what a field holds.
+///
+/// Words in a field are what was typed there, by the run as often as not,
+/// and not the page showing them. Measured on a form that adds a task: the
+/// claim `The page shows "QA-136 net"` was judged true as soon as the title
+/// field held those words, and the run ended achieved with nothing
+/// submitted. Only quoted words can be checked by code; the rest is the
+/// judge's.
+fn discount_typed(answers: &mut StepAnswers, criteria: &[Criterion], snapshot: &Snapshot) {
+    let held: Vec<String> = snapshot
+        .refs()
+        .filter(|(_, element)| element.editable)
+        .filter_map(|(_, element)| element.detail.as_deref())
+        .map(str::to_lowercase)
+        .collect();
+    if held.is_empty() {
+        return;
+    }
+    let shown: Vec<String> = snapshot
+        .refs()
+        .map(|(_, element)| {
+            if element.editable {
+                element.label.to_lowercase()
+            } else {
+                element.describe().to_lowercase()
+            }
+        })
+        .chain(snapshot.notices().map(str::to_lowercase))
+        .chain(snapshot.unavailable().map(str::to_lowercase))
+        .collect();
+    for (index, criterion) in criteria.iter().enumerate() {
+        let typed_only = quoted(criterion.claim()).iter().any(|words| {
+            let words = words.to_lowercase();
+            held.iter().any(|value| value.contains(&words))
+                && !shown.iter().any(|text| text.contains(&words))
+        });
+        if typed_only
+            && let Some(answer) = answers.checks.get_mut(format!("check_{index}").as_str())
+        {
+            answer.noul = 0.0;
+        }
+    }
+}
+
+/// The words a claim quotes, in straight or curly double quotes.
+fn quoted(claim: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = claim;
+    while let Some(open) = rest.find(['"', '\u{201c}']) {
+        let after = &rest[open..];
+        let quote = after.chars().next().unwrap_or('"');
+        let close = if quote == '"' { '"' } else { '\u{201d}' };
+        let inner = &after[quote.len_utf8()..];
+        let Some(end) = inner.find(close) else { break };
+        let words = inner[..end].trim();
+        if !words.is_empty() {
+            found.push(words);
+        }
+        rest = &inner[end + close.len_utf8()..];
+    }
+    found
 }
 
 /// The state a step is judged against.
