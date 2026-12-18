@@ -332,6 +332,24 @@ pub enum Ending {
     },
 }
 
+/// How a run's steps went, beside how it ended.
+///
+/// An ending of "out of steps" after one action said nothing of where the
+/// rest went: waits, or verdicts of success that were tried and refused, and
+/// which claims those were refused for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spent {
+    /// Steps judged, the last look included.
+    pub steps: u32,
+    /// Steps that waited for the screen instead of acting on it.
+    pub waits: u32,
+    /// Verdicts of success that were refused: for a claim that did not hold,
+    /// an empty screen, or keys still due.
+    pub verdicts_refused: u32,
+    /// The acceptance claims the last step judged were not so.
+    pub unmet: Vec<Box<str>>,
+}
+
 /// How far a run got with the keys it was given to press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeysEntered {
@@ -596,6 +614,8 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     acted: u32,
     /// How many keys are in on the keypad the last run last saw.
     keys_in: usize,
+    /// How the last run's steps went.
+    spent: Spent,
     /// The goal's steps in order, when the caller gave them.
     plan: Vec<Box<str>>,
     /// Keys to press in order on a keypad, one per label.
@@ -643,6 +663,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             observer: self.observer,
             acted: self.acted,
             keys_in: self.keys_in,
+            spent: self.spent,
             plan: self.plan,
             keys: self.keys,
             supplied: self.supplied,
@@ -675,6 +696,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             observer: self.observer,
             acted: self.acted,
             keys_in: self.keys_in,
+            spent: self.spent,
             plan: self.plan,
             keys: self.keys,
             supplied: self.supplied,
@@ -707,6 +729,7 @@ impl<D: Device, J: Judge> Pilot<'_, D, J, Halt, Mute> {
             observer: None,
             acted: 0,
             keys_in: 0,
+            spent: Spent::default(),
             plan: Vec::new(),
             keys: Zeroizing::new(Vec::new()),
             supplied: Vec::new(),
@@ -911,6 +934,14 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     #[must_use]
     pub const fn actions_taken(&self) -> u32 {
         self.acted
+    }
+
+    /// How the last run's steps went: how many there were, how many waited,
+    /// how many verdicts were refused, and which claims the last step judged
+    /// were not so.
+    #[must_use]
+    pub const fn spent(&self) -> &Spent {
+        &self.spent
     }
 
     /// How many of the keys it was given the last run got in, on the keypad it
@@ -1439,6 +1470,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     pub fn pursue(&mut self, goal: &str) -> RunResult<D, J, X, C> {
         self.acted = 0;
         self.keys_in = 0;
+        self.spent = Spent::default();
         match &self.secret_keys {
             Some(Err(bad)) => return Err(RunError::Secret(TypingError::BadReference(bad.clone()))),
             // Looked up afresh each run: a provider's value may have changed.
@@ -1641,6 +1673,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .map_err(RunError::Judge);
             timing.judged_ms = elapsed_ms(judging);
             let answers = answers?;
+            self.spent.steps = index;
+            self.spent.unmet = answers
+                .failing(&self.criteria, self.certainty)
+                .into_iter()
+                .map(Box::from)
+                .collect();
             let told = Told {
                 index,
                 snapshot: &snapshot,
@@ -1707,6 +1745,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 // Reached something that passes for the goal without being it.
                 memory.end(Ended::Unmet(&format!("{unmet:?}")));
+                self.spent.verdicts_refused += 1;
                 // Reported like any other step, so the transcript has every
                 // step's number and shows why the run carried on.
                 self.report(&told, &timing, None, false);
@@ -1774,6 +1813,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 && self.settled_on_a_new_screen(snapshot.fingerprint(), memory.patience())?;
             if arrived_late {
                 memory.end(Ended::ArrivedLate);
+                self.spent.waits += 1;
                 self.report(&told, &timing, Some(&Act::Wait), false);
                 continue;
             }
@@ -1788,6 +1828,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         .perform(&Command::Settle)
                         .map_err(RunError::Device)?;
                     memory.end(Ended::LookedAgain);
+                    self.spent.waits += 1;
                     self.report(&told, &timing, Some(&Act::Wait), false);
                     continue;
                 }
@@ -1941,6 +1982,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 match self.refuse_verdict(outcome, blind, keys_due, &answers) {
                     Some(reason) => {
                         memory.end(Ended::VerdictRefused(&reason));
+                        self.spent.verdicts_refused += 1;
                         continue;
                     }
                     None => return Ok(Ending::Finished(outcome)),
@@ -2020,6 +2062,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             .map_err(RunError::Device)?;
                         timing.settled_ms = elapsed_ms(acting);
                         memory.end(Ended::WaitedInstead { did: &did });
+                        self.spent.waits += 1;
                         self.report(&told, &timing, Some(&act), false);
                         continue;
                     }
@@ -2042,6 +2085,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         continue;
                     }
                     let (performed, typed) = self.perform_typing(&command)?;
+                    if matches!(act, Act::Wait) {
+                        self.spent.waits += 1;
+                    }
                     // A command the device refused was never made, so it is
                     // not an action taken.
                     let refused = !performed.was_made();

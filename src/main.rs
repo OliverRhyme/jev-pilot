@@ -543,12 +543,26 @@ where
         ending: &ending,
         actions: pilot.actions_taken(),
         keys: pilot.keys_entered(),
+        spent: Some(pilot.spent()),
     };
     // Printed as well as recorded: a person at the terminal reads the ending
     // here, and the desk keeps it for whatever is answering from outside.
     println!("\nending : {ending:?}");
     if let Some(keys) = pilot.keys_entered() {
         println!("keys   : {} of {} entered", keys.entered, keys.of);
+    }
+    let spent = pilot.spent();
+    if !matches!(
+        ending,
+        jev_pilot::pilot::Ending::Finished(jev_pilot::act::Outcome::Achieved)
+    ) {
+        println!(
+            "spent  : {} steps: {} waited, {} verdicts refused",
+            spent.steps, spent.waits, spent.verdicts_refused
+        );
+        if !spent.unmet.is_empty() {
+            println!("unmet  : {}", spent.unmet.join(" / "));
+        }
     }
     if let Some(note) = closing.note() {
         println!("note   : {note}");

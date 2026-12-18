@@ -45,8 +45,10 @@ const ACTIONABLE_ROLES: &[&str] = &[
 /// Roles whose nodes can stand in for a checkbox or radio that is hidden.
 const CHOICE_ROLES: &[&str] = &["checkbox", "radio", "switch"];
 
-/// Roles of the text a page says that is not a control.
-const TEXT_ROLES: &[&str] = &["statictext", "heading"];
+/// Roles of the text a page says that is not a control. An image's name is
+/// its alternative text, or the title of an inline SVG chart, which is often
+/// the only place a page says what the chart shows.
+const TEXT_ROLES: &[&str] = &["statictext", "heading", "image"];
 
 /// Roles that group a row with the words around it.
 const CONTAINER_ROLES: &[&str] = &["listitem", "row", "article", "group"];

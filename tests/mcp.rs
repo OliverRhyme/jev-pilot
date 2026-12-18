@@ -319,6 +319,7 @@ async fn a_call_stops_waiting_once_the_run_is_over() {
         ending: &Ending::Finished(Outcome::Achieved),
         actions: 3,
         keys: None,
+        spent: None,
     });
 
     let Waited::Ended(how) =
@@ -341,6 +342,7 @@ fn a_status_says_how_a_finished_run_went() {
         ending: &Ending::OutOfSteps { limit: 1 },
         actions: 1,
         keys: None,
+        spent: None,
     });
     std::fs::write(desk.dir().join("steps.jsonl"), "{\"step\":1}\n").expect("a step");
 

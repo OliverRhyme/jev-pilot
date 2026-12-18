@@ -149,6 +149,38 @@ fn the_failed_check_is_carried_into_the_next_step() {
     );
 }
 
+fn wait() -> serde_json::Value {
+    serde_json::json!({
+        "operation": { "type": "choice", "choice": "wait", "confidence": 0.99 },
+        "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+        "is_error_screen": { "type": "noul", "noul": 0.01 },
+        "check_0": { "type": "noul", "noul": 0.02 },
+    })
+}
+
+/// A run out of steps says where they went and which claims were last judged
+/// false, so "out of steps" after one action is not a mystery: here a verdict
+/// refused for its claim, a wait, and one action, with the claim still false.
+#[test]
+fn a_run_out_of_steps_says_how_its_steps_went_and_what_still_failed() {
+    let judge = Scripted::new(vec![verdict(0.03), wait(), keep_going(), keep_going()]);
+    let mut pilot = Pilot::new(Fake::default(), judge)
+        .confirming(["The thing playing is a full video, not a Short"])
+        .limited_to(3);
+
+    let ending = pilot.pursue("Play a video about Jev").expect("completes");
+
+    assert_eq!(ending, Ending::OutOfSteps { limit: 3 });
+    let spent = pilot.spent();
+    assert_eq!(spent.steps, 4, "three steps and the last look");
+    assert_eq!(spent.waits, 1);
+    assert_eq!(spent.verdicts_refused, 1);
+    assert_eq!(
+        spent.unmet,
+        ["The thing playing is a full video, not a Short"].map(Box::<str>::from)
+    );
+}
+
 /// A screen with nothing on it is not evidence that anything was achieved.
 ///
 /// Mid-transition the hierarchy can come back empty. The state then carries no
