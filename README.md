@@ -551,6 +551,14 @@ knows which.
 Use the extension for your own Chrome. Attach mode is the fallback for a
 Chrome without it.
 
+**Passkeys.** jev-pilot cannot answer a passkey prompt itself. The usual way
+round that is a WebAuthn virtual authenticator, added over DevTools from a
+session of your own (`WebAuthn.enable`, then `WebAuthn.addVirtualAuthenticator`).
+Chrome tears that authenticator down whenever any DevTools session lets go of
+the tab, whoever added it, and every `observe` and every run lets go when it
+ends. So add it after your last look at the tab and just before the run: a run
+attaching does not disturb it, and it lasts until the run ends.
+
 ### The jev-pilot extension
 
 **`--browser extension`** drives the Chrome you already have open through a
