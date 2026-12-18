@@ -133,8 +133,10 @@ pub struct StartArgs {
     /// Words to type, keyed by the field they belong in. The key is matched
     /// against whatever the screen calls the field — its hint, its label, its
     /// caption — by containment and ignoring case, so "password" finds
-    /// "Password" and "account number" finds "RBGI Account Number". A field
-    /// with nothing supplied stops the run to ask for the words. A password
+    /// "Password" and "account number" finds "RBGI Account Number". A key that
+    /// is exactly one field's label is that field's alone, and the section a
+    /// field sits in is looked at only when no field's label holds the key. A
+    /// field with nothing supplied stops the run to ask for the words. A password
     /// or one-time code is given as `secret:<name>`, never as itself: the run
     /// looks it up when it types, and it is never shown back.
     pub text: Option<std::collections::BTreeMap<String, String>>,
@@ -721,7 +723,10 @@ showing a reference number' is not, if the reference is below the fold.
 WRITING `text`. Keys are matched against whatever the screen calls the field — \
 its hint, its label, its caption — by containment, ignoring case. So \
 'password' finds 'Password', and 'account number' finds 'RBGI Account \
-Number'. A field with nothing supplied stops the run to ask you for the words.
+Number'. A key that is exactly one field's label is that field's alone, so \
+'Decision' does not also fill 'Supersedes (a decision ID)', and the section a \
+field sits in counts only when no field's label holds the key. A field with \
+nothing supplied stops the run to ask you for the words.
 
 SECRETS. Never put a password, PIN or one-time code in `text`, `keys` or an \
 answer. Write `secret:<name>` instead — `text: {\"password\": \

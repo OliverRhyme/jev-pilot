@@ -228,6 +228,9 @@ pub struct Writing<'w> {
     pub step: u32,
     /// The field the words will be typed into.
     pub field: &'w Element,
+    /// Every field on screen, the one above among them, so that words given
+    /// by name are matched to the field the name belongs to.
+    pub fields: &'w [&'w Element],
     /// The rows on screen, as the model was shown them.
     pub rows: &'w [String],
     /// What the previous step did, if there was one.
@@ -869,8 +872,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
 
     /// The fields there are words for, named as the caller named them.
     ///
-    /// Matched against what a screen calls a field by containment and
-    /// ignoring case, as the words themselves are. Knowing which fields have
+    /// Matched against what a screen calls a field as the words themselves
+    /// are, by [`crate::desk::key_for`]. Knowing which fields have
     /// words lets a step say so, and lets a step that cannot decide fill in
     /// the one empty field it has words for instead of asking.
     #[must_use]
@@ -1570,9 +1573,15 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .filter(|(_, element)| element.editable)
                 .collect();
             let is_empty = |element: &Element| element.detail.as_deref() == Some("empty");
+            let field_elements: Vec<&Element> =
+                fields.iter().map(|(_, element)| *element).collect();
             let has_words = |element: &Element| {
-                let called = element.describe().to_lowercase();
-                self.supplied.iter().any(|field| called.contains(&**field))
+                crate::desk::key_for(
+                    self.supplied.iter().map(|name| &**name),
+                    element,
+                    &field_elements,
+                )
+                .is_some()
             };
             let empty_fields: Vec<&str> = fields
                 .iter()
@@ -1823,6 +1832,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             goal,
                             step: index,
                             field,
+                            fields: &field_elements,
                             rows: &rows,
                             previous: previous.as_deref(),
                         })
@@ -1884,6 +1894,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                             goal,
                             step: index,
                             field: &asked,
+                            fields: &[],
                             rows: &rows,
                             previous: previous.as_deref(),
                         })

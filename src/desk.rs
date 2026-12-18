@@ -26,6 +26,7 @@ use std::time::Duration;
 use crate::act::Operation;
 use crate::judgment::Confidence;
 use crate::pilot::{Ending, Impasse, KeysEntered, Resolution, StepReport, Writing};
+use crate::snapshot::Element;
 
 /// Where a question goes, and where an answer may come from.
 ///
@@ -98,17 +99,15 @@ impl Desk {
         })
     }
 
-    /// Text supplied for a field, matched by name.
+    /// Text supplied for a field, matched by name among the fields on screen.
     ///
-    /// Contains rather than equals: a field is named by whatever the screen
-    /// calls it, which is a hint, a label or a caption, and rarely the short
-    /// name a caller would type. Case is ignored for the same reason.
+    /// [`key_for`] says which key names the field.
     #[must_use]
-    pub fn supplied(&self, field: &str) -> Option<&str> {
-        let field = field.to_lowercase();
+    pub fn supplied(&self, field: &Element, fields: &[&Element]) -> Option<&str> {
+        let key = key_for(self.texts.iter().map(|(name, _)| &**name), field, fields)?;
         self.texts
             .iter()
-            .find(|(name, _)| field.contains(&name.to_lowercase()))
+            .find(|(name, _)| &**name == key)
             .map(|(_, text)| &**text)
     }
 
@@ -244,7 +243,7 @@ impl Desk {
         if let Some(text) = self.given.borrow_mut().take() {
             return Ok(text);
         }
-        if let Some(text) = self.supplied(&request.field.describe()) {
+        if let Some(text) = self.supplied(request.field, request.fields) {
             println!(
                 "\n  \u{2500}\u{2500} step {}: typing the text given for {}",
                 request.step,
@@ -638,6 +637,49 @@ pub fn resolve_json(value: &serde_json::Value) -> Option<Resolution> {
             .and_then(serde_json::Value::as_u64)
             .and_then(|n| usize::try_from(n).ok()),
     })
+}
+
+/// Which of the caller's keys names a field, among the fields on screen.
+///
+/// Contains rather than equals, ignoring case: a field is named by whatever
+/// the screen calls it, which is a hint, a label or a caption, and rarely the
+/// short name a caller would type ("account number" for "RBGI Account
+/// Number").
+///
+/// The field's own label comes first, and what is said about where it is
+/// (`in Record a decision`) only when no label on screen holds the key: a
+/// key matched against the whole description typed "Decision"'s words into
+/// the Why field under a heading that said "Record a decision". A key that is
+/// exactly one field's label is that field's, and no other field's whose label
+/// merely holds it, so "Decision" is not also "Supersedes (a decision ID)".
+/// Of several keys that fit, the longest wins, being the most specific.
+pub fn key_for<'k, I>(keys: I, field: &Element, fields: &[&Element]) -> Option<&'k str>
+where
+    I: IntoIterator<Item = &'k str>,
+    I::IntoIter: Clone,
+{
+    let keys = keys.into_iter();
+    let lower = |text: &str| text.trim().to_lowercase();
+    let label = lower(&field.label);
+    let labels: Vec<String> = fields.iter().map(|f| lower(&f.label)).collect();
+    if let Some(key) = keys.clone().find(|key| lower(key) == label) {
+        return Some(key);
+    }
+    let longest = |found: &mut dyn Iterator<Item = &'k str>| {
+        found.max_by_key(|key| lower(key).chars().count())
+    };
+    let in_label = longest(&mut keys.clone().filter(|key| {
+        let key = lower(key);
+        !key.is_empty() && label.contains(&key) && !labels.contains(&key)
+    }));
+    if in_label.is_some() {
+        return in_label;
+    }
+    let described = field.describe().to_lowercase();
+    longest(&mut keys.filter(|key| {
+        let key = lower(key);
+        !key.is_empty() && described.contains(&key) && !labels.iter().any(|l| l.contains(&key))
+    }))
 }
 
 /// How long a question waits for an answer before the run gives up.
