@@ -649,6 +649,27 @@ fn an_open_confirm_is_carried_and_described() {
     assert!(said[0].contains("confirm"));
 }
 
+/// What an image is called is words of the page: the title of a chart drawn
+/// as an inline SVG is the only place the page says what the chart is, and a
+/// claim about it could otherwise never be confirmed. An image inside a link
+/// is already said by the link.
+#[test]
+fn an_images_name_is_among_what_the_screen_says() {
+    let mut link = node("link", "Team logo", 300.0);
+    link.clickable = true;
+    let snapshot = Browser::default().snapshot_from(&read(vec![
+        node("heading", "Graph", 10.0),
+        node("image", "Entities and how they relate", 60.0),
+        link,
+        node("image", "Team logo", 300.0),
+    ]));
+
+    assert_eq!(
+        notices(&snapshot),
+        ["Graph", "Entities and how they relate"]
+    );
+}
+
 #[test]
 fn an_accepted_alert_is_among_the_notices() {
     let mut page = read(vec![node("link", "Next", 100.0)]);

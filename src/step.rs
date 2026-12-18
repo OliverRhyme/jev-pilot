@@ -321,6 +321,23 @@ impl StepAnswers {
     }
 }
 
+impl StepAnswers {
+    /// Every criterion the screen did not satisfy, in order.
+    #[must_use]
+    pub fn failing<'c>(&self, criteria: &'c [Criterion], certainty: f64) -> Vec<&'c str> {
+        criteria
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                self.checks
+                    .get(format!("check_{index}").as_str())
+                    .is_none_or(|answer| answer.noul <= certainty)
+            })
+            .map(|(_, criterion)| criterion.claim())
+            .collect()
+    }
+}
+
 /// Serialise criteria as the claims they make, not as their whole shape.
 fn claims<S: serde::Serializer>(criteria: &[Criterion], serializer: S) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeSeq;

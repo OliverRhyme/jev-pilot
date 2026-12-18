@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use crate::act::Operation;
 use crate::judgment::Confidence;
-use crate::pilot::{Ending, Impasse, KeysEntered, Resolution, StepReport, Writing};
+use crate::pilot::{Ending, Impasse, KeysEntered, Resolution, Spent, StepReport, Writing};
 
 /// Where a question goes, and where an answer may come from.
 ///
@@ -347,6 +347,7 @@ impl Desk {
                 ending,
                 actions,
                 keys,
+                spent,
             } => {
                 let mut record = serde_json::json!({
                     "ending": format!("{ending:?}"),
@@ -354,6 +355,20 @@ impl Desk {
                 });
                 if let Some(keys) = keys {
                     record["keys"] = serde_json::json!({ "entered": keys.entered, "of": keys.of });
+                }
+                // Only when the goal was not reached: that is when how the
+                // steps went, and what still failed, is the question asked.
+                if let Some(spent) = spent
+                    && !matches!(ending, Ending::Finished(crate::act::Outcome::Achieved))
+                {
+                    record["spent"] = serde_json::json!({
+                        "steps": spent.steps,
+                        "waits": spent.waits,
+                        "verdicts_refused": spent.verdicts_refused,
+                    });
+                    if !spent.unmet.is_empty() {
+                        record["unmet"] = serde_json::json!(spent.unmet);
+                    }
                 }
                 if let Some(note) = how.note() {
                     record["note"] = note.into();
@@ -388,6 +403,9 @@ pub enum Closing<'a> {
         actions: u32,
         /// How many of the keys it was given went in, when it was given any.
         keys: Option<KeysEntered>,
+        /// How its steps went, when the run kept count; written only for a
+        /// run that did not reach its goal.
+        spent: Option<&'a Spent>,
     },
     /// The run could not be carried on, for this reason.
     ///
@@ -403,11 +421,13 @@ impl core::fmt::Debug for Closing<'_> {
                 ending,
                 actions,
                 keys,
+                spent,
             } => f
                 .debug_struct("Ended")
                 .field("ending", ending)
                 .field("actions", actions)
                 .field("keys", keys)
+                .field("spent", spent)
                 .finish(),
             Self::Failed(why) => f.debug_tuple("Failed").field(&why.to_string()).finish(),
         }
@@ -515,12 +535,43 @@ impl Attendant {
             ("ending", "ending : "),
             ("actions", "actions: "),
             ("keys", "keys   : "),
+            ("spent", "spent  : "),
+            ("unmet", "unmet  : "),
             ("note", "note   : "),
             ("failed", "failed : "),
         ] {
             match record.get(key) {
                 Some(serde_json::Value::String(text)) => {
                     let _ = writeln!(said, "{label}{text}");
+                }
+                Some(serde_json::Value::Object(count)) if key == "spent" => {
+                    let number = |name| {
+                        count
+                            .get(name)
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default()
+                    };
+                    let plural = |n: u64, one: &str, many: &str| {
+                        format!("{n} {}", if n == 1 { one } else { many })
+                    };
+                    let _ = writeln!(
+                        said,
+                        "{label}{}: {} waited, {}",
+                        plural(number("steps"), "step", "steps"),
+                        number("waits"),
+                        plural(
+                            number("verdicts_refused"),
+                            "verdict refused",
+                            "verdicts refused"
+                        ),
+                    );
+                }
+                Some(serde_json::Value::Array(claims)) if key == "unmet" => {
+                    let claims: Vec<&str> = claims
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect();
+                    let _ = writeln!(said, "{label}{}", claims.join(" / "));
                 }
                 Some(serde_json::Value::Object(count)) if key == "keys" => {
                     let number = |name| count.get(name).and_then(serde_json::Value::as_u64);

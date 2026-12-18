@@ -516,6 +516,7 @@ fn a_run_that_ends_leaves_its_ending_on_the_desk() {
         ending: &Ending::OutOfSteps { limit: 3 },
         actions: 2,
         keys: None,
+        spent: None,
     });
 
     let ending: serde_json::Value =
@@ -542,6 +543,7 @@ fn an_ending_says_how_many_keys_went_in() {
         ending: &Ending::OutOfSteps { limit: 3 },
         actions: 3,
         keys: Some(KeysEntered { entered: 3, of: 6 }),
+        spent: None,
     });
 
     let ending: serde_json::Value =
@@ -568,6 +570,7 @@ fn an_ending_with_nothing_done_says_so() {
         ending: &Ending::Finished(Outcome::Achieved),
         actions: 0,
         keys: None,
+        spent: None,
     });
 
     let ending: serde_json::Value =
@@ -777,6 +780,7 @@ fn an_ended_run_is_over_with_its_ending_and_its_steps() {
         ending: &Ending::OutOfSteps { limit: 1 },
         actions: 1,
         keys: None,
+        spent: None,
     });
 
     let DeskState::Over(how) = attendant.standing() else {
@@ -785,6 +789,55 @@ fn an_ended_run_is_over_with_its_ending_and_its_steps() {
     assert!(how.contains("ending : OutOfSteps { limit: 1 }"), "{how}");
     let steps = attendant.steps().expect("steps");
     assert!(steps.contains("\"step\":1"), "{steps}");
+}
+
+/// A run that ends without its goal says on the desk how its steps went and
+/// which claims were last judged false, beside its ending.
+#[test]
+fn an_unfinished_run_says_how_its_steps_went_and_what_still_failed() {
+    use jev_pilot::desk::{Attendant, Closing, DeskState};
+    use jev_pilot::pilot::{Ending, Spent};
+
+    let dir = std::env::temp_dir().join("jev-pilot-test-desk-spent");
+    let attendant = Attendant::fresh(dir.clone()).expect("a desk");
+    let (_sender, typed) = std::sync::mpsc::channel();
+    let desk = Desk::at(dir.clone(), typed, Vec::new(), Duration::from_secs(30)).expect("a desk");
+
+    desk.close(&Closing::Ended {
+        ending: &Ending::OutOfSteps { limit: 5 },
+        actions: 1,
+        keys: None,
+        spent: Some(&Spent {
+            steps: 6,
+            waits: 2,
+            verdicts_refused: 3,
+            unmet: vec!["The page shows \"Entities and how they relate\"".into()],
+        }),
+    });
+
+    let DeskState::Over(how) = attendant.standing() else {
+        panic!("it is over");
+    };
+    assert!(how.contains("ending : OutOfSteps { limit: 5 }"), "{how}");
+    assert!(
+        how.contains("spent  : 6 steps: 2 waited, 3 verdicts refused"),
+        "{how}"
+    );
+    assert!(
+        how.contains("unmet  : The page shows \"Entities and how they relate\""),
+        "{how}"
+    );
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ending.json")).expect("written"))
+            .expect("json");
+    assert_eq!(
+        record["spent"],
+        serde_json::json!({"steps": 6, "waits": 2, "verdicts_refused": 3})
+    );
+    assert_eq!(
+        record["unmet"],
+        serde_json::json!(["The page shows \"Entities and how they relate\""])
+    );
 }
 
 /// A question taken away because nobody will answer it (the run was stopped)
