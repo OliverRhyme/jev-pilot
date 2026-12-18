@@ -488,6 +488,11 @@ const KEPT_ROLES: &[&str] = &[
     "Iframe",
 ];
 
+/// A table's cells and headers, kept even with no name so that a control in
+/// a table can be placed in its cell, its row and its column. Unlike the
+/// roles above, nothing says their names: a cell is named after its text.
+const TABLE_ROLES: &[&str] = &["cell", "gridcell", "rowheader", "columnheader"];
+
 /// Roles that are never a node of their own.
 const DROPPED_ROLES: &[&str] = &[
     "RootWebArea",
@@ -1002,7 +1007,12 @@ fn consider(
     } else if name.is_empty() && clickable && !states.editable {
         name = walk.words(node).into();
     }
-    if name.is_empty() && !clickable && !states.focusable && !KEPT_ROLES.contains(&role_name) {
+    if name.is_empty()
+        && !clickable
+        && !states.focusable
+        && !KEPT_ROLES.contains(&role_name)
+        && !TABLE_ROLES.contains(&role_name)
+    {
         return None;
     }
 
