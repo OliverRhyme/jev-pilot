@@ -181,6 +181,88 @@ fn a_run_out_of_steps_says_how_its_steps_went_and_what_still_failed() {
     );
 }
 
+/// Once every step of a plan is done, the run has nothing left to act for:
+/// an action that goes on is a question for whoever is there, not a step.
+/// Measured: told to accept one item and reject another and leave a third
+/// alone, a run did both and then pressed Accept on the third.
+#[test]
+fn a_run_whose_plan_is_done_does_not_go_on_acting() {
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![serde_json::json!({
+            "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
+            "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+            "goal_met": { "type": "score", "score": 0.6, "confidence": 0.9 },
+            "is_error_screen": { "type": "noul", "noul": 0.01 },
+            "plan_done": { "type": "noul", "noul": 0.95 },
+        })]),
+    )
+    .following(["Accept P-002", "Reject P-003"]);
+
+    let ending = pilot
+        .pursue("Accept P-002 and reject P-003")
+        .expect("completes");
+
+    assert_eq!(
+        ending,
+        Ending::Uncertain {
+            because: jev_pilot::act::Indecision::PlanDone
+        }
+    );
+    assert!(
+        pilot.device().performed.is_empty(),
+        "{:?}",
+        pilot.device().performed
+    );
+    assert_eq!(pilot.judge().asked.borrow()[0]["plan_done"]["type"], "noul");
+}
+
+/// Without a plan there is no list of steps to be done with, so the question
+/// is not asked.
+#[test]
+fn a_run_with_no_plan_is_not_asked_whether_its_plan_is_done() {
+    let judge = Scripted::new(vec![verdict(0.97)]);
+    let mut pilot = Pilot::new(Fake::default(), judge).confirming(["Settings is open"]);
+
+    pilot.pursue("Open settings").expect("completes");
+
+    assert!(pilot.judge().asked.borrow()[0].get("plan_done").is_none());
+}
+
+/// An item the caller said to leave alone is never acted on by the run's own
+/// choice: a row naming it goes to whoever is there as a question, however
+/// sure the model is.
+#[test]
+fn a_row_naming_an_item_to_leave_alone_is_asked_about_not_acted_on() {
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![serde_json::json!({
+            "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
+            "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+            "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+            "is_error_screen": { "type": "noul", "noul": 0.01 },
+        })]),
+    )
+    .avoiding(["network and internet"]);
+
+    let ending = pilot.pursue("Open Connected devices").expect("completes");
+
+    assert_eq!(
+        ending,
+        Ending::Uncertain {
+            because: jev_pilot::act::Indecision::Avoided {
+                row: "Network and Internet — Mobile, Wi\u{2011}Fi, hotspot".into(),
+                item: "network and internet".into(),
+            }
+        }
+    );
+    assert!(
+        pilot.device().performed.is_empty(),
+        "{:?}",
+        pilot.device().performed
+    );
+}
+
 /// A screen with nothing on it is not evidence that anything was achieved.
 ///
 /// Mid-transition the hierarchy can come back empty. The state then carries no

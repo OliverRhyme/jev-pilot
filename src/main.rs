@@ -473,6 +473,7 @@ where
         app,
         texts,
         plan: steps_in_order,
+        avoid,
         keys,
         desk: desk_dir,
         ..
@@ -518,6 +519,7 @@ where
         .about(app)
         .confirming(accept)
         .following(steps_in_order.iter().map(String::as_str))
+        .avoiding(&avoid)
         .entering_keys(keys.as_deref().unwrap_or_default())
         .resolving_secrets(secrets::resolver()?)
         .supplying(&supplied)

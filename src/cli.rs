@@ -146,6 +146,8 @@ pub struct RunRequest {
     pub texts: Vec<(Box<str>, Box<str>)>,
     /// The goal's steps, in the order the app asks for them.
     pub plan: Vec<String>,
+    /// Items to leave alone: a row naming one is asked about, never acted on.
+    pub avoid: Vec<String>,
     /// Keys to press in order on a keypad, one character each.
     pub keys: Option<String>,
     /// How many steps before giving up.
@@ -175,6 +177,7 @@ impl RunRequest {
             accept: Vec::new(),
             texts: Vec::new(),
             plan: Vec::new(),
+            avoid: Vec::new(),
             keys: None,
             steps: DEFAULT_STEPS,
             floor: default_floor(),
@@ -228,6 +231,7 @@ impl RunRequest {
             line.option("--text", Some(&format!("{field}={words}")));
         }
         line.each("--then", &self.plan);
+        line.each("--avoid", &self.avoid);
         line.option("--keys", self.keys.as_deref());
         if self.steps != DEFAULT_STEPS {
             line.option("--steps", Some(&self.steps.to_string()));
@@ -673,6 +677,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
     let mut app: Option<Box<str>> = None;
     let mut texts: Vec<(Box<str>, Box<str>)> = Vec::new();
     let mut plan = Vec::new();
+    let mut avoid = Vec::new();
     let mut keys = None;
     let mut options_ended = false;
     let mut browser = BrowserFlags::default();
@@ -706,6 +711,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
             }
             "--app" => app = Some(value(&mut args, "--app")?.into_boxed_str()),
             "--then" => plan.push(value(&mut args, "--then")?),
+            "--avoid" => avoid.push(value(&mut args, "--avoid")?),
             "--keys" => keys = Some(checked(value(&mut args, "--keys")?, "--keys")?),
             "--text" => {
                 let (field, words) = field_text(value(&mut args, "--text")?)?;
@@ -737,6 +743,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, CliEr
         accept,
         texts,
         plan,
+        avoid,
         keys,
         steps,
         floor,
@@ -1509,6 +1516,9 @@ OPTIONS
       --then <step>       one step of the goal, in the order the app asks for
                           it; repeatable. Each screen is then judged against
                           the next unfinished step rather than the whole goal
+      --avoid <item>      an item to leave alone; repeatable. A row naming it
+                          (ignoring case) is never acted on by the run's own
+                          choice: the run asks instead
       --keys <keys>       keys to press in order on a keypad, such as a PIN;
                           the run keeps count and names the next one
 

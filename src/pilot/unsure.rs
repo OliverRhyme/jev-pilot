@@ -46,6 +46,7 @@ impl Judge for Unsure {
             is_error_screen: Likelihood { noul: 0.0 },
             commits: None,
             warns: None,
+            plan_done: None,
             checks: std::collections::BTreeMap::new(),
         })
     }

@@ -639,6 +639,18 @@ pub enum Indecision {
         /// The field it was to go into.
         field: Box<str>,
     },
+    /// Every step of the plan looks done, and the choice was to act on: a
+    /// run with nothing left to do went looking for more and changed a
+    /// record its goal had said to leave alone.
+    PlanDone,
+    /// The row chosen names an item the caller said to leave alone, and
+    /// whether to touch it is the caller's to say.
+    Avoided {
+        /// The row, as the screen describes it.
+        row: Box<str>,
+        /// The item it names, as the caller gave it.
+        item: Box<str>,
+    },
 }
 
 impl fmt::Display for Indecision {
@@ -669,6 +681,15 @@ impl fmt::Display for Indecision {
             Self::Warned => write!(
                 f,
                 "the screen is a warning asking whether to go on, and that is for a person to decide"
+            ),
+            Self::Avoided { row, item } => write!(
+                f,
+                "the row chosen, {row}, names {item}, which is to be left alone"
+            ),
+            Self::PlanDone => write!(
+                f,
+                "every step of the plan looks done, yet the choice was to act on; finish with \
+                 done or blocked, or say what is left"
             ),
         }
     }

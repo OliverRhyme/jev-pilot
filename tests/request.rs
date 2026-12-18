@@ -41,6 +41,7 @@ fn requests() -> Vec<RunRequest> {
             ("password".into(), "secret:bank/password".into()),
         ],
         plan: vec!["Log in".to_owned(), "--then is a step too".to_owned()],
+        avoid: vec!["P-001".to_owned(), "--avoid looks like a flag".to_owned()],
         keys: Some("246810".to_owned()),
         steps: 40,
         floor: confidence(0.35),

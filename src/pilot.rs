@@ -626,6 +626,8 @@ pub struct Pilot<'p, D, J, X = Halt, C = Mute> {
     supplied: Vec<Box<str>>,
     /// The addresses the caller allows a browser to be sent to.
     destinations: Vec<Box<str>>,
+    /// Items the caller said to leave alone, lowercased.
+    avoid: Vec<Box<str>>,
     /// What the device said the last action did, for the step report.
     outcome: Option<Box<str>>,
     /// Where secret references are looked up when they are typed.
@@ -668,6 +670,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             keys: self.keys,
             supplied: self.supplied,
             destinations: self.destinations,
+            avoid: self.avoid,
             outcome: self.outcome,
             secrets: self.secrets,
             secret_keys: self.secret_keys,
@@ -701,6 +704,7 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             keys: self.keys,
             supplied: self.supplied,
             destinations: self.destinations,
+            avoid: self.avoid,
             outcome: self.outcome,
             secrets: self.secrets,
             secret_keys: self.secret_keys,
@@ -734,6 +738,7 @@ impl<D: Device, J: Judge> Pilot<'_, D, J, Halt, Mute> {
             keys: Zeroizing::new(Vec::new()),
             supplied: Vec::new(),
             destinations: Vec::new(),
+            avoid: Vec::new(),
             outcome: None,
             secrets: None,
             secret_keys: None,
@@ -914,6 +919,23 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         self
     }
 
+    /// Items to leave alone: a row that names one of them, ignoring case, is
+    /// never acted on by the run's own choice, and goes to the second opinion
+    /// as a question instead.
+    ///
+    /// Given as a list rather than read out of the goal: "leave P-001 alone"
+    /// is plain to a person and nothing code can parse reliably, and a run
+    /// that had finished its work went on and pressed Accept on P-001.
+    #[must_use]
+    pub fn avoiding<S: AsRef<str>>(mut self, items: impl IntoIterator<Item = S>) -> Self {
+        self.avoid = items
+            .into_iter()
+            .map(|item| item.as_ref().trim().to_lowercase().into_boxed_str())
+            .filter(|item| !item.is_empty())
+            .collect();
+        self
+    }
+
     /// The addresses a browser may be sent to.
     ///
     /// Only these are ever offered to `navigate`, and the model chooses among
@@ -942,6 +964,25 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
     #[must_use]
     pub const fn spent(&self) -> &Spent {
         &self.spent
+    }
+
+    /// The row a decision acts on and the item to leave alone it names, if it
+    /// names one.
+    fn avoided(&self, decision: &Decision, snapshot: &Snapshot) -> Option<(Box<str>, Box<str>)> {
+        if self.avoid.is_empty() {
+            return None;
+        }
+        let row = match decision {
+            Decision::Ready(act) => target_of(act)?,
+            Decision::NeedsText { into } => *into,
+            _ => return None,
+        };
+        let described = snapshot.resolve(row).ok()?.describe();
+        let lowered = described.to_lowercase();
+        self.avoid
+            .iter()
+            .find(|item| lowered.contains(&***item))
+            .map(|item| (described.into_boxed_str(), item.clone()))
     }
 
     /// How many of the keys it was given the last run got in, on the keypad it
@@ -1701,6 +1742,22 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             let mut decided = catalog.resolve(&answers, &floors);
             if screened(answers.warns) && decided.as_ref().is_ok_and(goes_on) {
                 decided = Err(Indecision::Warned);
+            }
+            // A plan whose every step is done leaves nothing to act for, so
+            // acting on is asked about. Measured: told to accept one item,
+            // reject another and leave a third alone, a run did the two and
+            // then pressed Accept on the third.
+            if answers
+                .plan_done
+                .is_some_and(|done| done.noul > self.certainty)
+                && decided.as_ref().is_ok_and(goes_on)
+            {
+                decided = Err(Indecision::PlanDone);
+            }
+            if let Ok(decision) = &decided
+                && let Some((row, item)) = self.avoided(decision, &snapshot)
+            {
+                decided = Err(Indecision::Avoided { row, item });
             }
             // Getting nowhere is an impasse like any other: asked about when
             // there is someone to ask, and the end of the run when there is
