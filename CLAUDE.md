@@ -211,7 +211,7 @@ screen, and the loop does not know which it is driving.
 - **`mcp`** (feature `mcp`, subcommand `jev-pilot mcp`, built on `rmcp`): every tool runs the
   `jev-pilot` binary instead of driving the loop in-process, so the MCP server and the CLI cannot
   drift apart. A run is keyed by its device serial, or `browser:extension`,
-  `browser:attach:<channel>` or `browser:fresh`, which allows one run per target. Extension mode
+  `browser:attach:<channel>` (`browser:attach:<endpoint>` for a browser named by its endpoint) or `browser:fresh`, which allows one run per target. Extension mode
   maps to `--browser extension --sites-only`. Stopping a run kills its process, so the
   server then removes the fresh profile and browser it left (`launch::reap_run`). `start_run` and
   `answer_run` block for up to about 45s and return the run's question, its ending, or "still
