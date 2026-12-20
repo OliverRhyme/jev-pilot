@@ -479,19 +479,18 @@ fn tasks_snapshot() -> jev_pilot::snapshot::Snapshot {
 }
 
 /// Chrome names a table cell after the text inside it, and that name is not
-/// said by anything else, so the cell's text is the page's words.
+/// said by anything else, so the cell's text is the page's words: a row's
+/// cells as one line, left to right. A cell holding the row's form is named
+/// after its controls ("Why Reassign"), and is not among them.
 #[test]
 fn the_screen_says_what_table_cells_hold() {
     let snapshot = tasks_snapshot();
     let said: Vec<String> = snapshot.notices().map(ToString::to_string).collect();
 
     for words in [
-        "Task",
-        "Title",
-        "T-002",
-        "Check edge DNS",
-        "T-003",
-        "Rotate signing keys",
+        "Task | Title",
+        "T-002 | Check edge DNS",
+        "T-003 | Rotate signing keys",
     ] {
         assert!(said.iter().any(|s| s == words), "{words:?} not in {said:?}");
     }
@@ -864,9 +863,11 @@ fn a_press_that_hits_its_node_clicks() {
         })
         .expect("performs");
 
+    // The sign-up page was read scrolled 120px down, and the hit test takes
+    // the point on the page; the click is made in the viewport.
     let mut expected = vec![
         json!({"method": "Page.getFrameTree", "params": {}, "sessionId": SESSION}),
-        json!({"method": "DOM.getNodeForLocation", "params": {"x": 120, "y": 19, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}, "sessionId": SESSION}),
+        json!({"method": "DOM.getNodeForLocation", "params": {"x": 120, "y": 139, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}, "sessionId": SESSION}),
     ];
     expected.extend(click_at(120.0, 19.0));
     assert_eq!(without_ids(command_traffic(&script)), expected);
@@ -1159,6 +1160,7 @@ fn a_press_on_an_off_screen_row_scrolls_measures_then_hit_tests() {
         json!({"method": "Page.getFrameTree", "params": {}, "sessionId": SESSION}),
         json!({"method": "DOM.scrollIntoViewIfNeeded", "params": {"backendNodeId": 34}, "sessionId": SESSION}),
         json!({"method": "DOM.getBoxModel", "params": {"backendNodeId": 34}, "sessionId": SESSION}),
+        json!({"method": "Page.getLayoutMetrics", "params": {}, "sessionId": SESSION}),
         json!({"method": "DOM.getNodeForLocation", "params": {"x": 58, "y": 299, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}, "sessionId": SESSION}),
     ];
     expected.extend(click_at(58.0, 299.0));
@@ -3195,4 +3197,100 @@ fn a_tab_opened_without_a_target_id_is_an_error() {
     assert_eq!(reply["id"], 1, "{reply}");
     assert!(reply["error"]["message"].is_string(), "{reply}");
     assert!(reply.get("result").is_none(), "{reply}");
+}
+
+/// A field the page requires is marked so: a submit that does nothing while
+/// one is empty was blocked by the browser's own check, and the run can say so.
+#[test]
+fn a_required_field_is_read_as_required() {
+    let snapshot = json!({
+        "strings": ["", "#document", "BODY", "INPUT", "Form"],
+        "documents": [{
+            "title": 4, "frameId": 0, "scrollOffsetX": 0, "scrollOffsetY": 0,
+            "nodes": {
+                "parentIndex": [-1, 0, 1],
+                "nodeName": [1, 2, 3],
+                "backendNodeId": [1, 2, 3],
+                "attributes": [[], [], []],
+                "isClickable": {"index": []},
+                "contentDocumentIndex": {"index": [], "value": []}
+            },
+            "layout": {
+                "nodeIndex": [0, 1, 2],
+                "bounds": [[0, 0, 800, 600], [0, 0, 800, 600], [10, 10, 200, 30]],
+                "paintOrders": [0, 1, 2],
+                "clientRects": [[], [], []]
+            }
+        }]
+    });
+    let ax = json!({"nodes": [
+        {"nodeId": "1", "ignored": false, "role": {"value": "RootWebArea"}, "name": {"value": "Form"}, "childIds": ["3"], "backendDOMNodeId": 1},
+        {"nodeId": "3", "ignored": false, "role": {"value": "textbox"}, "name": {"value": "Why"}, "parentId": "1", "childIds": [], "backendDOMNodeId": 3,
+         "properties": [{"name": "editable", "value": {"type": "token", "value": "plaintext"}}, {"name": "required", "value": {"type": "boolean", "value": true}}]}
+    ]});
+    let raw = RawRead {
+        frame_tree: json!({"frameTree": {"frame": {"id": "M", "loaderId": "L", "url": "https://example.test/"}}}),
+        ax_trees: vec![("M".into(), ax)],
+        snapshot,
+        layout_metrics: json!({"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600, "pageX": 0, "pageY": 0}}),
+        targets: json!({"targetInfos": []}),
+    };
+
+    let read =
+        translate(&raw, "M", &OwnedTabs::default(), &mut Loaders::default()).expect("translates");
+
+    let why = read
+        .nodes
+        .iter()
+        .find(|n| &*n.name == "Why")
+        .expect("the field");
+    assert!(why.states.required);
+}
+
+/// Chrome's hit test takes a point on the page, not in the viewport, so on a
+/// scrolled page the scroll is added. Measured on a page loaded at an anchor
+/// (scrollY 176): every tap on a field in the lower part of the viewport was
+/// refused as covered by the paragraph drawn 176px above it.
+#[test]
+fn a_press_on_a_scrolled_page_hit_tests_the_point_on_the_page() {
+    let script = Script::new();
+    script_attach(&script);
+    let mut metrics = signup::load("layout-metrics");
+    metrics["cssVisualViewport"]["pageY"] = json!(176);
+    script
+        .on("Page.getFrameTree", signup::load("frame-tree"))
+        .on("Accessibility.getFullAXTree", signup::load("ax-0"))
+        .on("Accessibility.getFullAXTree", signup::load("ax-1"))
+        .on("DOMSnapshot.captureSnapshot", signup::load("snapshot"))
+        .on("Page.getLayoutMetrics", metrics)
+        .on("Target.getTargets", signup::load("targets"))
+        .on(
+            "Page.createIsolatedWorld",
+            json!({"executionContextId": 41}),
+        )
+        .on(
+            "Runtime.callFunctionOn",
+            json!({"result": {"type": "object", "value": {"quiet": 250, "mutations": 3}}}),
+        );
+    let mut engine =
+        CdpEngine::attach(script.clone(), &TabKey::new(signup::TARGET), false).expect("attaches");
+    engine.read().expect("reads");
+    script.clear_sent();
+    script_press_email(&script, Answer::Result(json!({})));
+    script_settle(&script, 3);
+
+    engine
+        .perform(&BrowserCommand::Press {
+            at: Point { x: 120, y: 19 },
+            node: email(),
+        })
+        .expect("performs");
+
+    assert_eq!(
+        script.params_of("DOM.getNodeForLocation"),
+        [
+            json!({"x": 120, "y": 195, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false})
+        ]
+    );
+    assert!(!engine.refused(), "{:?}", engine.outcome());
 }

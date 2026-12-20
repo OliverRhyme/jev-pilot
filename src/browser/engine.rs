@@ -269,6 +269,10 @@ pub struct CdpEngine<W: Wire> {
     owned: OwnedTabs,
     loaders: Loaders,
     viewport: Option<Viewport>,
+    /// How far the page was scrolled at the last read, in CSS pixels: Chrome's
+    /// hit test takes a point on the page, and a read's boxes are in the
+    /// viewport.
+    scroll: (f64, f64),
     dialog: Option<Dialog>,
     accepted_alert: Option<Box<str>>,
     outcome: Option<Box<str>>,
@@ -314,6 +318,7 @@ impl<W: Wire> CdpEngine<W> {
             owned: OwnedTabs::default(),
             loaders: Loaders::default(),
             viewport: None,
+            scroll: (0.0, 0.0),
             dialog: None,
             accepted_alert: None,
             outcome: None,
@@ -415,6 +420,7 @@ impl<W: Wire> CdpEngine<W> {
         self.world = None;
         self.dialog = None;
         self.viewport = None;
+        self.scroll = (0.0, 0.0);
         // A tab under a dialog that opened before the run attached answers
         // nothing, Page.enable included, and Chrome never reports the dialog.
         self.call("Page.enable", json!({}))
@@ -658,6 +664,7 @@ impl<W: Wire> CdpEngine<W> {
             json!({"computedStyles": [], "includePaintOrder": true, "includeDOMRects": true}),
         )?;
         let layout_metrics = self.read_call("Page.getLayoutMetrics", json!({}))?;
+        self.scroll = page_offset(&layout_metrics).unwrap_or((0.0, 0.0));
         let targets = self.browser_call("Target.getTargets", json!({}))?;
         let raw = RawRead {
             frame_tree,
@@ -854,32 +861,36 @@ impl<W: Wire> CdpEngine<W> {
         }
 
         let off = self.viewport.is_none_or(|v| input::off_screen(at, v));
+        let mut scroll = self.scroll;
         let (x, y) = if off {
             let target = json!({"backendNodeId": parts.backend});
             if gone(self.call("DOM.scrollIntoViewIfNeeded", target.clone()))?.is_none() {
                 return Ok(Err("the row is no longer on the page".into()));
             }
             let measured = gone(self.call("DOM.getBoxModel", target))?;
-            match measured.as_ref().and_then(input::centre) {
-                Some(point) => point,
-                None => return Ok(Err("the row is no longer on the page".into())),
-            }
+            let Some(point) = measured.as_ref().and_then(input::centre) else {
+                return Ok(Err("the row is no longer on the page".into()));
+            };
+            // Scrolling it into view moved the page.
+            scroll = self.scrolled()?.unwrap_or((0.0, 0.0));
+            point
         } else {
             (f64::from(at.x), f64::from(at.y))
         };
         // Chrome's hit test takes whole pixels, and refuses a fraction.
         let (x, y) = (x.round(), y.round());
 
-        let mut hit = self.node_at(x, y)?;
-        // Some Chromium builds take the point from the top of the page, not
-        // of the viewport, and find nothing at a scrolled page's viewport
-        // point: books.toscrape.com's "next", 2514px down, was refused every
-        // time. Look again with the scroll added.
-        if hit.is_none()
-            && let Some((left, top)) = self.scrolled()?
-            && (left, top) != (0.0, 0.0)
-        {
-            hit = self.node_at(x + left, y + top)?;
+        // Chrome's hit test takes the point from the top of the page, not of
+        // the viewport, so the scroll is added. Looked for at the viewport
+        // point, a small scroll found whatever was drawn that far above the
+        // row and called it covering the row (a paragraph 176px up, on a page
+        // loaded at an anchor); a large one found nothing (books.toscrape.com's
+        // "next", 2514px down). The viewport point is still tried when the
+        // page point finds nothing, for a build that reads it the other way.
+        let (left, top) = scroll;
+        let mut hit = self.node_at(x + left, y + top)?;
+        if hit.is_none() && (left, top) != (0.0, 0.0) {
+            hit = self.node_at(x, y)?;
         }
         let Some(hit) = hit else {
             return Ok(Err("nothing is drawn where it is".into()));
@@ -923,10 +934,7 @@ impl<W: Wire> CdpEngine<W> {
     /// not say.
     fn scrolled(&mut self) -> Result<Option<(f64, f64)>, Stop> {
         let metrics = gone(self.call("Page.getLayoutMetrics", json!({})))?;
-        Ok(metrics.and_then(|m| {
-            let at = m.get("cssVisualViewport")?;
-            Some((at.get("pageX")?.as_f64()?, at.get("pageY")?.as_f64()?))
-        }))
+        Ok(metrics.as_ref().and_then(page_offset))
     }
 
     /// Whether exactly one node at the point, the hit or one of its
@@ -1195,6 +1203,12 @@ impl<W: Wire> CdpEngine<W> {
         };
         self.outcome = line;
     }
+}
+
+/// How far a page is scrolled, in CSS pixels, from `Page.getLayoutMetrics`.
+fn page_offset(metrics: &Value) -> Option<(f64, f64)> {
+    let at = metrics.get("cssVisualViewport")?;
+    Some((at.get("pageX")?.as_f64()?, at.get("pageY")?.as_f64()?))
 }
 
 /// A viewport coordinate already rounded, as the whole number Chrome's hit

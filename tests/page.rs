@@ -44,6 +44,7 @@ fn sample() -> PageRead {
                     selected: true,
                     focused: true,
                     modal: false,
+                    required: true,
                 },
                 clickable: true,
                 options: vec!["Japan".into(), "Philippines".into()],

@@ -553,6 +553,7 @@ fn states(node: &AxNode) -> NodeStates {
             "selected" => states.selected = on,
             "focused" => states.focused = on,
             "modal" => states.modal = on,
+            "required" => states.required = on,
             _ => {}
         }
     }

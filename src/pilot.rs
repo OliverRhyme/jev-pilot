@@ -1543,6 +1543,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         // Whether every criterion has held on every step so far. Claims true
         // before the work began, and never false since, say nothing about it.
         let mut held_all_along = true;
+        // The drop-downs this run has set. One always shows a choice, so it
+        // is never empty, and what was set is told apart from a default only
+        // by having set it.
+        let mut chosen: Vec<Box<str>> = Vec::new();
+        // What this run has typed, as it tells it: words into a field.
+        let mut typed_before: Vec<String> = Vec::new();
         // One more than the budget: the last pass only looks. A run whose
         // final step did the job would otherwise report running out, which
         // reads the same as getting nowhere.
@@ -1654,7 +1660,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .refs()
                 .filter(|(_, element)| element.editable)
                 .collect();
-            let is_empty = |element: &Element| element.detail.as_deref() == Some("empty");
+            let is_empty = |element: &Element| {
+                matches!(element.detail.as_deref(), Some("empty" | REQUIRED_EMPTY))
+            };
             let field_elements: Vec<&Element> =
                 fields.iter().map(|(_, element)| *element).collect();
             let has_words = |element: &Element| {
@@ -1675,11 +1683,19 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .filter(|(_, element)| has_words(element))
                 .map(|(_, element)| &*element.label)
                 .collect();
-            // The one empty field there are words for, when there is exactly
-            // one: what an unsure step fills in rather than asking about.
+            // The fields waiting for the words the run has for them: empty
+            // ones, and drop-downs the run has not yet set. A drop-down always
+            // shows a choice, so "empty" never described one, and a form went
+            // with its default although its words were given. With exactly
+            // one, an unsure step fills it in rather than asking about it.
+            let unset = |handle: ElementRef, element: &Element| {
+                snapshot.is_field_only(handle).unwrap_or(false) && !chosen.contains(&element.label)
+            };
             let fillable: Vec<ElementRef> = fields
                 .iter()
-                .filter(|(_, element)| is_empty(element) && has_words(element))
+                .filter(|(handle, element)| {
+                    (is_empty(element) || unset(*handle, element)) && has_words(element)
+                })
                 .map(|(handle, _)| *handle)
                 .collect();
             let fill_in = (self.types && fillable.len() == 1).then(|| fillable[0]);
@@ -1761,6 +1777,17 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
             {
                 decided = Err(Indecision::PlanDone);
             }
+            // A tap on a field waiting for words the run has is how the model
+            // says "this one": a tap alone focuses it and changes nothing to
+            // see, so it was tapped again and again. Measured on a form with
+            // words for each of its three fields: three taps on the first,
+            // then a question, for every field in turn.
+            if self.types
+                && let Ok(Decision::Ready(Act::Tap(row))) = decided
+                && fillable.contains(&row)
+            {
+                decided = Ok(Decision::NeedsText { into: row });
+            }
             if let Ok(decision) = &decided
                 && let Some((row, item)) = self.avoided(decision, &snapshot)
             {
@@ -1791,31 +1818,23 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 });
             }
 
-            if answers.is_error_screen.noul > self.certainty {
-                self.report(&told, &timing, None, false);
-                return Ok(Ending::ErrorScreen);
-            }
             // A screen with nothing on it is not evidence. Mid-transition the
             // hierarchy comes back empty, every question is then answered from
             // nothing, and a confident yes is a judgement about an empty room.
-            let blind = snapshot.is_empty();
+            // A screen that says something is not empty, though it offers
+            // nothing to press: an order confirmation, or a "you can close
+            // this tab" page, is where many runs end. Measured: on such a
+            // page Finish was chosen at 1.00 four times, each refused as an
+            // empty screen, and the run ran out of steps.
+            let blind = snapshot.is_empty() && snapshot.notices().next().is_none();
 
             let reached = answers.goal_met.progress();
 
             if !blind
                 && !keys_unfinished
                 && reached == Progress::Achieved
-                && let Some(unmet) = answers.unmet(&self.criteria, self.certainty)
+                && answers.unmet(&self.criteria, self.certainty).is_none()
             {
-                // Reached something that passes for the goal without being it.
-                memory.end(Ended::Unmet(&format!("{unmet:?}")));
-                self.spent.verdicts_refused += 1;
-                // Reported like any other step, so the transcript has every
-                // step's number and shows why the run carried on.
-                self.report(&told, &timing, None, false);
-                continue;
-            }
-            if !blind && !keys_unfinished && reached == Progress::Achieved {
                 self.report(&told, &timing, None, false);
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
@@ -1856,6 +1875,32 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
 
+            // An error screen ends the run, unless it is what the run was
+            // sent for, which the checks above have already said, or it
+            // offers what the plan says to do next. Measured: a run told to
+            // report what an OAuth error page said ended ErrorScreen with the
+            // goal met and its claim true, and an app that answers a refused
+            // form with the form again and "Send it again" could not be
+            // driven at all.
+            if answers.is_error_screen.noul > self.certainty
+                && (self.plan.is_empty() || !decided.as_ref().is_ok_and(goes_on))
+            {
+                self.report(&told, &timing, None, false);
+                return Ok(Ending::ErrorScreen);
+            }
+            if !blind
+                && !keys_unfinished
+                && reached == Progress::Achieved
+                && let Some(unmet) = answers.unmet(&self.criteria, self.certainty)
+            {
+                // Reached something that passes for the goal without being it.
+                memory.end(Ended::Unmet(&format!("{unmet:?}")));
+                self.spent.verdicts_refused += 1;
+                // Reported like any other step, so the transcript has every
+                // step's number and shows why the run carried on.
+                self.report(&told, &timing, None, false);
+                continue;
+            }
             // The budget is spent: judge the screen the last step left, and
             // act on nothing. Declaring the goal met is held to the same floor
             // and the same checks as on any other step.
@@ -2038,6 +2083,39 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 }
             };
 
+            // A plan is steps to do once. The same words typed into the same
+            // field a second time is the plan started over on the page its
+            // last step led to, with its submit next. Measured: a task added,
+            // then typed and sent again on the empty form the page showed.
+            let act = if !self.plan.is_empty()
+                && matches!(act, Act::TypeText { .. })
+                && typed_before.contains(&recount(&act, &snapshot))
+            {
+                let because = Indecision::Again {
+                    did: recount(&act, &snapshot).into(),
+                };
+                let taken = Taken {
+                    goal,
+                    step: index,
+                    snapshot: &snapshot,
+                    catalog: &catalog,
+                    answers: &answers,
+                    previous: previous.as_deref(),
+                    lately: &recent,
+                };
+                let asking = std::time::Instant::now();
+                let answered = self.consult(&taken, &because);
+                timing.waited_since(asking);
+                if let Some(Decision::Ready(instead)) = answered? {
+                    instead
+                } else {
+                    self.report(&told, &timing, None, false);
+                    return Ok(Ending::Uncertain { because });
+                }
+            } else {
+                act
+            };
+
             // A verdict ends the run. It resolves to no command, so without
             // this the loop carries on driving a screen it has just declared
             // finished — and the goal-met guard hides that whenever the two
@@ -2204,6 +2282,38 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         self.verify_typed(&snapshot, &act, name, value)?;
                     }
                     drop(typed);
+                    // A press that changed nothing while a field the page
+                    // requires is empty was most likely blocked by the
+                    // browser's own check, which shows nothing a read can
+                    // see. Measured: Reassign pressed four times with the Why
+                    // beside it empty.
+                    if !moved && !refused && self.outcome.is_none() && matches!(act, Act::Tap(_)) {
+                        let left: Vec<&str> = snapshot
+                            .refs()
+                            .filter(|(_, element)| {
+                                element.editable
+                                    && element.detail.as_deref() == Some(REQUIRED_EMPTY)
+                            })
+                            .map(|(_, element)| &*element.label)
+                            .collect();
+                        if !left.is_empty() {
+                            let verb = if left.len() == 1 { "is" } else { "are" };
+                            self.outcome = Some(
+                                format!("{} {verb} required and still empty", left.join(", "))
+                                    .into(),
+                            );
+                        }
+                    }
+                    if !refused && matches!(act, Act::TypeText { .. }) {
+                        typed_before.push(did.clone());
+                    }
+                    if !refused
+                        && let Act::TypeText { into, .. } = &act
+                        && snapshot.is_field_only(*into).unwrap_or(false)
+                        && let Ok(field) = snapshot.resolve(*into)
+                    {
+                        chosen.push(field.label.clone());
+                    }
                     memory.end(Ended::Acted {
                         did: &did,
                         refused,
@@ -2237,6 +2347,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         Ok(Ending::OutOfSteps { limit: self.limit })
     }
 }
+
+/// How a field the page requires reads while it is empty.
+const REQUIRED_EMPTY: &str = "empty, required";
 
 /// Take back a yes to any claim whose quoted words are on screen only as
 /// what a field holds.

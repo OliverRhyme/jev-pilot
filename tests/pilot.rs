@@ -2515,3 +2515,310 @@ fn a_refused_step_is_recorded_as_not_acted() {
         "the refused tap did not act; the second did"
     );
 }
+
+/// A form of three empty fields with a button under them, where each field
+/// fills in once something is typed into it.
+#[derive(Default)]
+struct Decision {
+    typed: Vec<(i32, String)>,
+}
+
+impl Device for Decision {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        use jev_pilot::snapshot::{Bounds, Element};
+        let field = |label: &str, y: i32| Element {
+            label: label.into(),
+            detail: (!self.typed.iter().any(|(at, _)| *at == y + 40)).then(|| "empty".into()),
+            editable: true,
+            bounds: Bounds::from_origin_size(0, y, 400, 80),
+        };
+        Ok(Snapshot::new(vec![
+            field("Decision", 0),
+            field("Why", 100),
+            field("Also considered", 200),
+            Element {
+                label: "Record it".into(),
+                detail: None,
+                editable: false,
+                bounds: Bounds::from_origin_size(0, 300, 400, 80),
+            },
+        ])
+        .expect("a screen"))
+    }
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
+        if let Command::TypeText { at, text } = command {
+            self.typed.push((at.y, text.to_string()));
+        }
+        Ok(Performed::Done)
+    }
+}
+
+/// A tap on an empty field the run has words for is how the model says "this
+/// one", and the words are typed there. A tap alone focuses the field and
+/// changes nothing to see, so the model tapped it again and again. Measured on
+/// a three-field form with words for every field: three taps on the first
+/// field, then a question, for each field in turn.
+#[test]
+fn a_tap_on_an_empty_field_with_words_types_them() {
+    use jev_pilot::pilot::Writing;
+    let mut pilot = Pilot::new(
+        Decision::default(),
+        Scripted::new(vec![
+            answer("tap", Some("A2"), 0.93, 0.1),
+            answer("tap", Some("A1"), 0.93, 0.1),
+            answer("done", None, 0.99, 0.97),
+        ]),
+    )
+    .requiring(Confidence::new(0.4).expect("valid"))
+    .supplying(["Decision", "Why", "Also considered"])
+    .writing_with(|writing: &Writing<'_>| {
+        Ok::<_, Infallible>(Box::<str>::from(format!(
+            "words for {}",
+            writing.field.label
+        )))
+    });
+
+    pilot
+        .pursue("record the decision")
+        .expect("the run completes");
+
+    let typed: Vec<&str> = pilot
+        .device()
+        .typed
+        .iter()
+        .map(|(_, t)| t.as_str())
+        .collect();
+    assert_eq!(typed, ["words for Why", "words for Decision"]);
+}
+
+/// A drop-down that already shows the wrong choice.
+#[derive(Default)]
+struct Ticket {
+    typed: Vec<String>,
+}
+
+impl Device for Ticket {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        use jev_pilot::snapshot::{Bounds, Element};
+        let current = self.typed.last().map_or("p1", String::as_str);
+        Ok(Snapshot::new(vec![
+            Element {
+                label: "Priority".into(),
+                detail: Some(format!("{current} (options: p1, p2, p3, p4)").into()),
+                editable: true,
+                bounds: Bounds::from_origin_size(0, 0, 400, 80),
+            },
+            Element {
+                label: "Save".into(),
+                detail: None,
+                editable: false,
+                bounds: Bounds::from_origin_size(0, 200, 400, 80),
+            },
+        ])
+        .expect("a screen")
+        .with_field_only(vec![true, false]))
+    }
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
+        if let Command::TypeText { text, .. } = command {
+            self.typed.push(text.to_string());
+        }
+        Ok(Performed::Done)
+    }
+}
+
+/// A drop-down always shows a choice, so it is never empty, and one the run has
+/// words for was never set: the form went with its default. Measured: "Choose
+/// p3 in Priority" skipped on every step, and the ticket saved with p1.
+#[test]
+fn an_unsure_step_sets_a_drop_down_it_has_words_for_once() {
+    use jev_pilot::pilot::{Resolution, Writing};
+    let mut pilot = Pilot::new(
+        Ticket::default(),
+        Scripted::new(vec![
+            answer("tap", Some("A2"), 0.20, 0.02),
+            answer("tap", Some("A2"), 0.20, 0.02),
+            answer("done", None, 0.99, 0.97),
+        ]),
+    )
+    .requiring(Confidence::new(0.6).expect("valid"))
+    .supplying(["priority"])
+    .escalating_to(|_: &jev_pilot::pilot::Impasse<'_>| Ok::<_, Infallible>(Resolution::Stop))
+    .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("p3")));
+
+    pilot
+        .pursue("save a ticket with priority p3")
+        .expect("the run completes");
+
+    assert_eq!(pilot.device().typed, ["p3"], "set once, and not again");
+}
+
+/// A form whose one field the page requires, which nothing fills in.
+struct Required;
+
+impl Device for Required {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        use jev_pilot::snapshot::{Bounds, Element};
+        Ok(Snapshot::new(vec![
+            Element {
+                label: "Why".into(),
+                detail: Some("empty, required".into()),
+                editable: true,
+                bounds: Bounds::from_origin_size(0, 0, 400, 80),
+            },
+            Element {
+                label: "Reassign".into(),
+                detail: None,
+                editable: false,
+                bounds: Bounds::from_origin_size(0, 200, 400, 80),
+            },
+        ])
+        .expect("a screen"))
+    }
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
+    }
+}
+
+/// A submit that changes nothing while a required field is empty was blocked
+/// by the browser's own check, and the next step is told which field it was.
+/// Measured: Reassign pressed four times with the Why beside it empty, each
+/// counted only as a step that left the screen as it was.
+#[test]
+fn a_press_that_changes_nothing_names_the_required_field_left_empty() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let judge = Recording {
+        seen: std::rc::Rc::clone(&seen),
+        turns: std::cell::RefCell::new(vec![
+            answer("tap", Some("A2"), 0.95, 0.1),
+            answer("done", None, 0.99, 0.97),
+        ]),
+    };
+    let mut pilot = Pilot::new(Required, judge);
+
+    pilot.pursue("reassign it").expect("the run completes");
+
+    let seen = seen.borrow();
+    let previous = seen[1]["previous_action"].as_str().unwrap_or_default();
+    assert!(
+        previous.contains("Why is required and still empty"),
+        "{previous}"
+    );
+    assert_eq!(
+        seen[1]["empty_fields"],
+        serde_json::json!(["Why"]),
+        "{}",
+        seen[1]
+    );
+}
+
+/// A list with an "Add a task" form above it: sending the form brings the
+/// page back with the new task listed and the form empty again.
+#[derive(Default)]
+struct AddTask {
+    title: Option<String>,
+    typed: Vec<String>,
+    sent: usize,
+}
+
+impl Device for AddTask {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        use jev_pilot::snapshot::{Bounds, Element};
+        let mut rows = vec![
+            Element {
+                label: "Title".into(),
+                detail: Some(self.title.clone().unwrap_or_else(|| "empty".into()).into()),
+                editable: true,
+                bounds: Bounds::from_origin_size(0, 0, 400, 80),
+            },
+            Element {
+                label: "Add the task".into(),
+                detail: None,
+                editable: false,
+                bounds: Bounds::from_origin_size(0, 100, 400, 80),
+            },
+        ];
+        for task in 0..self.sent {
+            rows.push(Element {
+                label: format!("Check logs {task}").into(),
+                detail: None,
+                editable: false,
+                bounds: Bounds::from_origin_size(
+                    0,
+                    200 + 100 * i32::try_from(task).unwrap_or(0),
+                    400,
+                    80,
+                ),
+            });
+        }
+        Ok(Snapshot::new(rows).expect("a screen"))
+    }
+    fn perform(&mut self, command: &Command) -> Result<Performed, Infallible> {
+        match command {
+            Command::TypeText { text, .. } => {
+                self.typed.push(text.to_string());
+                self.title = Some(text.to_string());
+            }
+            Command::Tap(point) if point.y == 140 => {
+                self.sent += 1;
+                self.title = None;
+            }
+            _ => {}
+        }
+        Ok(Performed::Done)
+    }
+}
+
+/// A plan is steps to do once. Once it has been carried out and the page has
+/// come back with the form empty, typing the same words into the same field
+/// again is starting it over, and is asked about. Measured: a task added, and
+/// then typed and sent a second time on the form the page showed again.
+#[test]
+fn a_planned_run_asks_before_typing_the_same_words_into_a_field_again() {
+    use jev_pilot::pilot::{Resolution, Writing};
+    let asked = std::cell::RefCell::new(Vec::new());
+    let mut pilot = Pilot::new(
+        AddTask::default(),
+        Scripted::new(vec![
+            answer("tap", Some("A1"), 0.95, 0.1),
+            answer("tap", Some("A2"), 0.95, 0.1),
+            answer("tap", Some("A1"), 0.95, 0.1),
+            answer("done", None, 0.99, 0.97),
+        ]),
+    )
+    .following(["Type the title into Title", "Press Add the task"])
+    .supplying(["Title"])
+    .escalating_to(|impasse: &jev_pilot::pilot::Impasse<'_>| {
+        asked.borrow_mut().push(impasse.because.to_string());
+        Ok::<_, Infallible>(Resolution::Stop)
+    })
+    .writing_with(|_: &Writing<'_>| Ok::<_, Infallible>(Box::<str>::from("Check logs")));
+
+    let ending = pilot
+        .pursue("Add a task titled Check logs")
+        .expect("the run completes");
+
+    assert_eq!(
+        pilot.device().typed,
+        ["Check logs"],
+        "typed once: {ending:?}"
+    );
+    assert_eq!(pilot.device().sent, 1);
+    assert_eq!(asked.borrow().len(), 1, "{:?}", asked.borrow());
+    assert!(asked.borrow()[0].contains("again"), "{:?}", asked.borrow());
+}

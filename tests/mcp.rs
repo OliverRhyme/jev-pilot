@@ -626,6 +626,30 @@ fn a_browser_run_is_named_by_its_browser() {
         key(json!({"browser": {"mode": "extension"}})),
         "browser:extension"
     );
+    // A browser named by its endpoint is that browser, whatever the channel.
+    assert_eq!(
+        key(
+            json!({"browser": {"mode": "attach", "endpoint": "ws://127.0.0.1:9269/devtools/browser/a"}})
+        ),
+        "browser:attach:ws://127.0.0.1:9269/devtools/browser/a"
+    );
+}
+
+/// Each server keeps its runs' desks apart from every other server's, and two
+/// browsers attached by endpoint get a desk each. Kept under one folder named
+/// by the target alone, a second conversation's run wiped the first one's
+/// desk, and each server then read the other's questions and endings.
+#[test]
+fn each_server_and_each_browser_has_a_desk_of_its_own() {
+    use jev_pilot::mcp::desk_dir;
+    let temp = std::path::Path::new("/tmp/x");
+    let a = "browser:attach:ws://127.0.0.1:9269/devtools/browser/a";
+    let b = "browser:attach:ws://127.0.0.1:9270/devtools/browser/b";
+
+    assert_ne!(desk_dir(temp, 100, a), desk_dir(temp, 200, a));
+    assert_ne!(desk_dir(temp, 100, a), desk_dir(temp, 100, b));
+    assert_eq!(desk_dir(temp, 100, a), desk_dir(temp, 100, a));
+    assert!(desk_dir(temp, 100, a).starts_with(temp));
 }
 
 /// One run per target: a second run on the same browser is refused, and a

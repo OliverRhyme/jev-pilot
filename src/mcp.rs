@@ -50,8 +50,9 @@ use crate::judgment::Confidence;
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct Which {
     /// Which run: a device serial, or `browser:extension`, `browser:fresh`
-    /// or `browser:attach:<channel>` for a browser run. Needed only when more
-    /// than one run is going.
+    /// or `browser:attach:<channel>` (`browser:attach:<endpoint>` for a
+    /// browser named by its endpoint) for a browser run. Needed only when
+    /// more than one run is going.
     pub device: Option<String>,
 }
 
@@ -313,7 +314,8 @@ impl StartArgs {
 #[derive(Debug, Deserialize, serde::Serialize, JsonSchema)]
 pub struct AnswerArgs {
     /// Which run, when more than one is going: a device serial, or
-    /// `browser:extension`, `browser:fresh` or `browser:attach:<channel>`.
+    /// `browser:extension`, `browser:fresh` or `browser:attach:<channel>`
+    /// (`browser:attach:<endpoint>` for a browser named by its endpoint).
     pub device: Option<String>,
     /// One of the operations the run listed, or `stop` to end it.
     pub operation: Option<String>,
@@ -497,17 +499,15 @@ impl Pilot {
             )));
         }
 
-        let desk = match Attendant::fresh(std::env::temp_dir().join(format!(
-            "jev-pilot-mcp-{}",
-            name.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
-        ))) {
-            Ok(desk) => desk,
-            Err(error) => {
-                return Err(refused(&format!(
-                    "could not make a desk for {name}: {error}"
-                )));
-            }
-        };
+        let desk =
+            match Attendant::fresh(desk_dir(&std::env::temp_dir(), std::process::id(), &name)) {
+                Ok(desk) => desk,
+                Err(error) => {
+                    return Err(refused(&format!(
+                        "could not make a desk for {name}: {error}"
+                    )));
+                }
+            };
         request.desk = Some(desk.dir().to_path_buf());
 
         // Kept, because it is where the run says what it is doing, and the
@@ -836,7 +836,7 @@ Choose the tab with `tab` (its id or part of its address, as `devices` lists \
 them) or open one with `open`. For a browser, `urls` replaces `app`: it lists \
 the addresses the run may go to, and `open` is always one of them. A browser \
 run is named `browser:extension`, `browser:fresh` or \
-`browser:attach:<channel>`; pass that as `device` to `run_status`, \
+`browser:attach:<channel>` (`browser:attach:<endpoint>` for a browser named by its endpoint); pass that as `device` to `run_status`, \
 `answer_run` and `stop_run` when more than one run is going. A run may ask you to `switch_tab` or `navigate` by index, or to \
 `accept_dialog` or `dismiss_dialog` a JavaScript dialog."
 );
@@ -1002,15 +1002,23 @@ pub fn which_run(asked: Option<&str>, running: &[&str]) -> Result<String, String
 const ALLOW_WAIT_FOR_A_LOOK: u64 = 40;
 
 /// What a run is called: the device serial it drives, or for a browser
-/// `browser:extension`, `browser:attach:<channel>` or `browser:fresh`.
+/// `browser:extension`, `browser:attach:<channel>` (`browser:attach:<endpoint>`
+/// for a browser named by its endpoint) or `browser:fresh`.
 ///
-/// One attached Chrome per channel, one fresh browser and one run through
+/// One attached Chrome per channel or endpoint, one fresh browser and one run through
 /// the extension at a time, because that is what each names: two runs
 /// attached to one Chrome would take turns at its tabs, and the extension's
 /// host serves one run and tells any other it is busy.
 #[must_use]
 pub fn run_key(request: &RunRequest) -> String {
     match request.browser.as_ref().map(|browser| &browser.mode) {
+        // A browser named by its endpoint is that browser, whatever the
+        // channel: two conversations attached to two browsers on the default
+        // channel were one run to this, and shared one desk.
+        Some(BrowserMode::Attach {
+            endpoint: Some(endpoint),
+            ..
+        }) => format!("browser:attach:{endpoint}"),
         Some(BrowserMode::Attach { channel, .. }) => format!("browser:attach:{channel}"),
         Some(BrowserMode::Extension { .. }) => "browser:extension".to_owned(),
         Some(BrowserMode::Fresh { .. }) => "browser:fresh".to_owned(),
@@ -1029,6 +1037,20 @@ fn one_name(device: &str) -> String {
     } else {
         device.to_owned()
     }
+}
+
+/// Where a run called `key` keeps its desk, for the server whose process id
+/// is `server`.
+///
+/// Under a folder of the server's own: every MCP server on a machine shares
+/// one temporary folder, and a desk named by the target alone was another
+/// conversation's too. Starting a run clears its desk, so the second
+/// conversation's run wiped the first one's question, and each server then
+/// read the other's steps, questions and endings.
+#[must_use]
+pub fn desk_dir(temp: &std::path::Path, server: u32, key: &str) -> std::path::PathBuf {
+    temp.join(format!("jev-pilot-mcp-{server}"))
+        .join(key.replace(|c: char| !c.is_ascii_alphanumeric(), "-"))
 }
 
 /// What a phone run that named no device is called.

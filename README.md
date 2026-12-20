@@ -361,7 +361,7 @@ argument in place of `device` (`mode`, `tab`, `open`, `channel`, `endpoint`,
 `chrome`, `headless`), and `start_run` takes `urls` in place of `app`; each
 becomes the command line's flag, and a call naming both a device and a browser
 is refused. A browser run is named `browser:extension`,
-`browser:attach:<channel>` or `browser:fresh`, beside device serials, so the
+`browser:attach:<channel>` (`browser:attach:<endpoint>` for a browser named by its endpoint) or `browser:fresh`, beside device serials, so the
 rule of one run per target still holds and a browser run never blocks a phone
 run.
 

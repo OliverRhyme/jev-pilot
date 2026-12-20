@@ -626,7 +626,7 @@ fn report(step: &jev_pilot::pilot::StepReport<'_>) {
 mod web {
     use super::{drive, print_screen};
     use jev_pilot::browser::discover::{
-        ActivePort, AttachError, Channel, Os, read_active_port, tab_line, user_data_dir,
+        ActivePort, AttachError, Channel, Endpoint, Os, read_active_port, tab_line, user_data_dir,
     };
     use jev_pilot::browser::launch::{Fresh, Interrupted, LaunchError, find_chrome};
     use jev_pilot::browser::session::{Opened, Proved};
@@ -778,19 +778,21 @@ mod web {
                 ..
             } => {
                 let endpoint = if let Some(endpoint) = endpoint {
-                    endpoint.to_string()
+                    Endpoint::Given(endpoint.to_string().into())
                 } else {
                     let channel: Channel = channel.parse().unwrap_or_default();
                     let home = home_dir().ok_or("cannot tell where your home directory is")?;
                     let dir = user_data_dir(Os::current(), channel, &home, &|name| {
                         std::env::var(name).ok()
                     });
-                    read_active_port(&dir)?.endpoint()
+                    Endpoint::Announced(read_active_port(&dir)?.endpoint().into())
                 };
                 undo_on_interrupt(Interrupted::Attached);
-                eprintln!("Click Allow in Chrome (Enter chooses Cancel)");
-                let socket = Socket::connect(&endpoint, Duration::from_secs(*allow_wait))
-                    .map_err(AttachError::from)?;
+                if endpoint.asks() {
+                    eprintln!("Click Allow in Chrome (Enter chooses Cancel)");
+                }
+                let socket = Socket::connect(endpoint.url(), Duration::from_secs(*allow_wait))
+                    .map_err(|error| endpoint.failed(error))?;
                 Opened::attached(AnyWire::Socket(socket))
             }
             BrowserMode::Fresh { chrome, headless } => {

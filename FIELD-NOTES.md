@@ -556,3 +556,19 @@ before it had let go of the tab, and it would be lost at the end of any run.
 Nothing a run does can keep it: a process that exits lets go. What works is
 adding the authenticator after the last look and just before the run starts,
 and again for the next run. The README and the MCP guidance say so.
+
+---
+
+## 2026-12-20 — Browser, taps on a scrolled page refused as covered (chrome-headless-shell 1200, Linux)
+
+Once a page was scrolled a little, by an in-page `#anchor` link or by the
+run's own scroll, every tap on a control in the lower part of the viewport
+came back as "the tap was not made: <element> covers it", naming whatever was
+drawn that many pixels higher. `DOM.getNodeForLocation` takes a point on the
+page, not in the viewport: with the page scrolled 200px and an input at
+viewport y 100, the viewport point found no node and the point with the
+scroll added found the input. The click-time hit test only added the scroll
+when the first look found nothing, which happens only for large scrolls. It
+now always hit-tests the point on the page (the scroll from the read, or
+measured again after scrolling a row into view), and falls back to the
+viewport point only when that finds nothing.

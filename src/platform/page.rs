@@ -90,6 +90,11 @@ pub struct NodeStates {
     pub focused: bool,
     /// Whether it is a modal that blocks the page behind it.
     pub modal: bool,
+    /// Whether the page requires it filled before its form is sent: the
+    /// browser blocks the submit while it is empty, and nothing on the page
+    /// changes to say why.
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    pub required: bool,
 }
 
 /// One node of the page, from the accessibility tree joined with the layout.

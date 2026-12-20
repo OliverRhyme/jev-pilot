@@ -601,6 +601,77 @@ impl<'a> Page<'a> {
         (!words.is_empty()).then(|| words.join(" "))
     }
 
+    /// The table rows in view, each as one line of its cells' words left to
+    /// right, with where the row starts; and the boxes of the cells those
+    /// lines carry, whose own words need not be said again.
+    ///
+    /// A row is found by its cells' boxes, as in [`Self::row_cells_of`]: an
+    /// unnamed row is not in the read.
+    fn table_rows(&self) -> (Vec<(PageBox, String)>, Vec<PageBox>) {
+        let mut cells: Vec<(PageBox, String)> = self
+            .read
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| {
+                matches!(
+                    lower(&node.role).as_str(),
+                    "cell" | "gridcell" | "rowheader" | "columnheader"
+                )
+            })
+            .filter_map(|(index, node)| Some((index, node, node.bounds?, squash(&node.name))))
+            .filter(|(index, node, bounds, words)| {
+                !words.is_empty()
+                    && self.zone_of(*bounds).0 == Some(Zone::Screen)
+                    && self.in_scope(*index, *bounds)
+                    && !self.holds_a_control(node, *bounds)
+            })
+            .map(|(_, _, bounds, words)| (bounds, words))
+            .collect();
+        let middle = |b: &PageBox| b.y + b.height / 2.0;
+        cells.sort_by(|(a, _), (b, _)| middle(a).total_cmp(&middle(b)));
+        let level = |a: &PageBox, b: &PageBox| {
+            (a.y..=a.y + a.height).contains(&middle(b))
+                && (b.y..=b.y + b.height).contains(&middle(a))
+        };
+        let mut groups: Vec<Vec<(PageBox, String)>> = Vec::new();
+        for cell in cells {
+            match groups.last_mut() {
+                Some(group) if level(&group[0].0, &cell.0) => group.push(cell),
+                _ => groups.push(vec![cell]),
+            }
+        }
+        let mut rows = Vec::new();
+        let mut within = Vec::new();
+        for mut group in groups.into_iter().filter(|group| group.len() > 1) {
+            group.sort_by(|(a, _), (b, _)| a.x.total_cmp(&b.x));
+            let start = PageBox {
+                x: group[0].0.x,
+                y: group.iter().map(|(b, _)| b.y).fold(f64::INFINITY, f64::min),
+                width: 0.0,
+                height: 0.0,
+            };
+            within.extend(group.iter().map(|(b, _)| *b));
+            let line: Vec<String> = group.into_iter().map(|(_, words)| words).collect();
+            rows.push((start, line.join(" | ")));
+        }
+        (rows, within)
+    }
+
+    /// Whether a cell holds a field or a button, and so is named after them
+    /// ("Why Reassign"), which says nothing about its row. A link is kept: a
+    /// row's key is often one.
+    fn holds_a_control(&self, cell: &PageNode, bounds: PageBox) -> bool {
+        self.read.nodes.iter().any(|node| {
+            let role = lower(&node.role);
+            node.frame == cell.frame
+                && node.key != cell.key
+                && (node.states.editable
+                    || (role != "link" && ACTIONABLE_ROLES.contains(&role.as_str())))
+                && node.bounds.is_some_and(|b| contains(bounds, b))
+        })
+    }
+
     /// What the screen says: the words in view that no row already carries, an
     /// open dialog, an alert that was accepted, and any rows left out.
     fn notices(
@@ -629,6 +700,14 @@ impl<'a> Page<'a> {
             })
             .map(|(_, bounds, text)| (bounds, text))
             .collect();
+        // Each table row in view is said once, as a line in column order:
+        // read as loose words, a row's cells reached the judge cut off from
+        // the row's key (a link, so a row and never words) and out of column
+        // order, and a claim about the CASE-0017 row was judged false with
+        // every word of it on screen.
+        let (rows, within) = self.table_rows();
+        said.retain(|(bounds, _)| !within.iter().any(|cell| contains(*cell, *bounds)));
+        said.extend(rows);
         said.sort_by(|(a, _), (b, _)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
 
         let mut notices: Vec<Box<str>> = said.into_iter().map(|(_, text)| text.into()).collect();
@@ -794,6 +873,7 @@ impl Words {
             match value {
                 Some(value) => Some(value),
                 None if nameless => None,
+                None if states.required => Some("empty, required".to_owned()),
                 None => Some("empty".to_owned()),
             }
         };
