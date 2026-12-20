@@ -5,7 +5,7 @@
 #![cfg(feature = "browser")]
 
 use jev_pilot::browser::discover::{
-    ActivePort, AttachError, Channel, Os, TabChoice, choose_tab, is_chrome, page_tabs,
+    ActivePort, AttachError, Channel, Endpoint, Os, TabChoice, choose_tab, is_chrome, page_tabs,
     user_data_dir,
 };
 use jev_pilot::browser::transport::ConnectError;
@@ -63,6 +63,41 @@ fn a_stale_file_shows_as_a_refused_connection() {
     let error = AttachError::from(ConnectError::Refused);
     assert!(matches!(error, AttachError::Stale));
     assert!(error.to_string().contains("stale"), "{error}");
+}
+
+/// An endpoint the caller named belongs to a browser started with
+/// `--remote-debugging-port`, which never asks anyone to allow a connection,
+/// so nobody is told to click Allow. One found through DevToolsActivePort may
+/// belong to a Chrome that asks.
+#[test]
+fn only_an_endpoint_chrome_announced_may_ask_to_be_allowed() {
+    let given = Endpoint::Given("ws://127.0.0.1:9269/devtools/browser/x".into());
+    let announced = Endpoint::Announced("ws://127.0.0.1:9222/devtools/browser/y".into());
+
+    assert!(!given.asks());
+    assert!(announced.asks());
+    assert_eq!(given.url(), "ws://127.0.0.1:9269/devtools/browser/x");
+}
+
+/// Nothing answering at a named endpoint says so, and does not speak of a
+/// DevToolsActivePort file that was never read.
+#[test]
+fn nothing_answering_at_a_named_endpoint_names_the_endpoint() {
+    let given = Endpoint::Given("ws://127.0.0.1:9269/devtools/browser/x".into());
+
+    let error = given.failed(ConnectError::Refused).to_string();
+
+    assert!(
+        error.contains("ws://127.0.0.1:9269/devtools/browser/x"),
+        "{error}"
+    );
+    assert!(!error.contains("DevToolsActivePort"), "{error}");
+
+    let announced = Endpoint::Announced("ws://127.0.0.1:9222/devtools/browser/y".into());
+    assert!(matches!(
+        announced.failed(ConnectError::Refused),
+        AttachError::Stale
+    ));
 }
 
 // --- where Chrome keeps its profile ---

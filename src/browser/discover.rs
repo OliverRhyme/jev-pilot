@@ -226,6 +226,11 @@ pub enum AttachError {
     },
     /// Nothing listens on the port the file names.
     Stale,
+    /// Nothing answers at the endpoint the caller named.
+    Unanswered {
+        /// The endpoint.
+        endpoint: Box<str>,
+    },
     /// Chrome refused the connection.
     Rejected {
         /// The HTTP status of the refusal.
@@ -250,6 +255,50 @@ impl AttachError {
             std::io::ErrorKind::NotFound => Self::NoFile { dir: dir.into() },
             std::io::ErrorKind::PermissionDenied => Self::Unreadable { dir: dir.into() },
             _ => Self::Other(format!("{}: {error}", dir.display()).into()),
+        }
+    }
+}
+
+/// Where a run attaches to Chrome, and how it was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Endpoint {
+    /// Named by the caller (`--endpoint`): a browser started with
+    /// `--remote-debugging-port`, which never asks anyone to allow a
+    /// connection.
+    Given(Box<str>),
+    /// Read from Chrome's `DevToolsActivePort` file, which a Chrome with
+    /// remote debugging turned on at chrome://inspect writes, and that Chrome
+    /// asks its owner to allow each connection.
+    Announced(Box<str>),
+}
+
+impl Endpoint {
+    /// The websocket address.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Given(url) | Self::Announced(url) => url,
+        }
+    }
+
+    /// Whether Chrome may ask its owner to allow the connection, so the owner
+    /// is told to look for the prompt. Told for a browser that never asks, the
+    /// line read like a pending prompt at the end of a look's answer.
+    #[must_use]
+    pub fn asks(&self) -> bool {
+        matches!(self, Self::Announced(_))
+    }
+
+    /// The error for a failed connection to this endpoint. Nothing answering
+    /// means a stale file only when the endpoint came from one.
+    #[must_use]
+    pub fn failed(&self, error: ConnectError) -> AttachError {
+        match (self, error) {
+            (Self::Given(url), ConnectError::Refused) => AttachError::Unanswered {
+                endpoint: url.clone(),
+            },
+            (_, error) => error.into(),
         }
     }
 }
@@ -284,6 +333,10 @@ impl core::fmt::Display for AttachError {
                 f,
                 "DevToolsActivePort does not hold an endpoint ({contents:?}); \
                  turn remote debugging off and on again"
+            ),
+            Self::Unanswered { endpoint } => write!(
+                f,
+                "nothing answers at {endpoint}: the browser has gone, or the address is wrong"
             ),
             Self::Stale => f.write_str(
                 "nothing answers on the port DevToolsActivePort names: the file is stale. \
