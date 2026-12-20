@@ -572,3 +572,16 @@ when the first look found nothing, which happens only for large scrolls. It
 now always hit-tests the point on the page (the scroll from the read, or
 measured again after scrolling a row into view), and falls back to the
 viewport point only when that finds nothing.
+
+---
+
+## 2026-12-20 — Browser, a run's own passkey authenticator (chrome-headless-shell 1200, Linux)
+
+Since a caller's authenticator cannot outlive a session letting go of the tab
+(the 2026-12-18 note), `--webauthn` has the run's own session hold one.
+Checked on a localhost page that calls `navigator.credentials.create()` with
+a resident key and required user verification, then `get()`: after
+`WebAuthn.enable {enableUI: false}` and `WebAuthn.addVirtualAuthenticator`
+(ctap2 2.1, internal, resident key, user verification, verified, automatic
+presence), both resolved with no prompt, and the credential signed in with
+was the one made.

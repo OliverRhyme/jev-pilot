@@ -323,6 +323,7 @@ impl Line {
             .collect();
         self.each("--url", &others);
         self.each("--skip-row", &target.skip);
+        self.switch("--webauthn", target.webauthn);
     }
 }
 
@@ -501,6 +502,9 @@ pub struct BrowserTarget {
     /// For page furniture that outranks the content: a game's score bar
     /// that names the target looks like the best row on every page.
     pub skip: Vec<Box<str>>,
+    /// Whether the run holds a WebAuthn virtual authenticator on its tab,
+    /// which answers passkey prompts by itself. Over DevTools only.
+    pub webauthn: bool,
 }
 
 impl BrowserTarget {
@@ -1154,6 +1158,8 @@ pub struct BrowserFlags {
     pub urls: Vec<String>,
     /// Each `--skip-row`.
     pub skip: Vec<String>,
+    /// `--webauthn`, attach and fresh.
+    pub webauthn: bool,
 }
 
 impl BrowserFlags {
@@ -1208,6 +1214,7 @@ impl BrowserFlags {
             "--open" => self.open = Some(value(args, "--open")?),
             "--url" => self.urls.push(value(args, "--url")?),
             "--skip-row" => self.skip.push(value(args, "--skip-row")?),
+            "--webauthn" => self.webauthn = true,
             _ => return Ok(false),
         }
         Ok(true)
@@ -1246,6 +1253,7 @@ impl BrowserFlags {
                     "--skip-row",
                     "extension|attach|fresh",
                 ),
+                (self.webauthn, "--webauthn", "attach|fresh"),
             ];
             return match stray.into_iter().find(|(set, ..)| *set) {
                 Some((_, flag, mode)) => Err(CliError::NeedsMode { flag, mode }),
@@ -1286,6 +1294,7 @@ impl BrowserFlags {
             open: self.open.map(Into::into),
             urls,
             skip: self.skip.into_iter().map(Into::into).collect(),
+            webauthn: self.webauthn,
         }))
     }
 
@@ -1307,6 +1316,14 @@ impl BrowserFlags {
             (self.headless, "--headless"),
         ];
         Ok(if mode == "extension" {
+            // The extension drives the owner's own Chrome, whose passkeys
+            // are real; a run's authenticator would stand in for them.
+            if self.webauthn {
+                return Err(CliError::NeedsMode {
+                    flag: "--webauthn",
+                    mode: "attach|fresh",
+                });
+            }
             let stray = attach_only
                 .into_iter()
                 .map(|(set, flag)| (set, flag, "attach"))
@@ -1560,6 +1577,9 @@ BROWSER (runs, observe and devices; needs a build with the `browser` feature)
                           The --open address is always one of them
       --skip-row <text>   never offer a row whose words contain this text, such
                           as a page's score bar; repeatable
+      --webauthn          attach, fresh: the run holds a virtual authenticator
+                          on its tab, which answers passkey prompts by itself;
+                          a passkey made there lasts until the run ends
 
 ENVIRONMENT
   TYPESAFE_API_KEY        the key Jev is called with

@@ -80,6 +80,12 @@ pub struct BrowserArgs {
     pub chrome: Option<String>,
     /// fresh: run without a window.
     pub headless: Option<bool>,
+    /// attach, fresh, `start_run` only: the run holds a virtual
+    /// authenticator on its tab, which answers passkey prompts by itself. A
+    /// passkey made during the run lasts until it ends. Use it rather than
+    /// adding an authenticator of your own over DevTools, which Chrome
+    /// removes whenever any session lets go of the tab.
+    pub webauthn: Option<bool>,
 }
 
 /// What looking at a screen takes.
@@ -181,6 +187,7 @@ impl BrowserArgs {
             endpoint: self.endpoint,
             chrome: self.chrome,
             headless: self.headless == Some(true),
+            webauthn: self.webauthn == Some(true),
             sites_only,
             tab: self.tab,
             open: self.open,
@@ -198,8 +205,11 @@ fn look_at(browser: Option<BrowserArgs>) -> BrowserFlags {
         return BrowserFlags::default();
     };
     let attach = browser.mode == "attach";
+    // A look lets go as soon as it has looked, so an authenticator would be
+    // gone before any prompt.
     BrowserFlags {
         allow_wait: attach.then_some(ALLOW_WAIT_FOR_A_LOOK),
+        webauthn: false,
         ..browser.flags()
     }
 }
@@ -819,13 +829,13 @@ waits forty seconds for the click.
 - If the attach is refused (Cancel was chosen, or Chrome had no window open), \
 say so to the owner and stop. Never retry: each retry raises another dialog.
 
-Passkeys over DevTools: Chrome tears down a tab's WebAuthn virtual \
-authenticator whenever any DevTools session lets go of that tab, whoever \
-added it, and every look and every run lets go when it ends. If you answer \
-passkey prompts with a virtual authenticator from a session of your own \
-(WebAuthn.enable, then WebAuthn.addVirtualAuthenticator), add it after your \
-last look at the tab and just before start_run: a run attaching does not \
-disturb it, and it lasts until the run ends. Add it again for the next run.
+Passkeys: pass `webauthn: true` in `browser` (attach or fresh) and the run \
+holds a virtual authenticator on its tab that answers every passkey prompt by \
+itself; a passkey made during the run lasts until it ends. Prefer it to an \
+authenticator of your own over DevTools, which Chrome tears down whenever any \
+session lets go of the tab, and every look and every run lets go when it ends. \
+If yours must outlive a run, add it after your last look and just before \
+start_run, and again for the next run.
 
 In extension and attach mode, page text from the owner's signed-in sessions \
 goes to the model, as screen text does on a phone. Only tabs the run opened or \

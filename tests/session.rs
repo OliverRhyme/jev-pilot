@@ -1073,6 +1073,7 @@ fn attach_mode(sites_only: bool) -> BrowserTarget {
         open: None,
         urls: Vec::new(),
         skip: Vec::new(),
+        webauthn: false,
     }
 }
 
@@ -1442,4 +1443,47 @@ fn a_session_describes_the_tab_it_drives() {
         session.describe_tab().as_deref(),
         Some("Sign up — http://127.0.0.1:52578/signup")
     );
+}
+
+/// With `--webauthn`, the tab driven gets the run's authenticator before
+/// anything is read; without it, WebAuthn is never touched.
+#[test]
+fn a_run_holding_an_authenticator_adds_it_to_the_tab_it_drives() {
+    let with = Script::new();
+    chrome(&with);
+    with.on("WebAuthn.enable", json!({}));
+    with.on(
+        "WebAuthn.addVirtualAuthenticator",
+        json!({"authenticatorId": "A1"}),
+    );
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        webauthn: true,
+        ..attach_mode(false)
+    };
+    let session = attached(&with)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+    assert_eq!(with.params_of("WebAuthn.addVirtualAuthenticator").len(), 1);
+    drop(session);
+
+    let without = Script::new();
+    chrome(&without);
+    let target = BrowserTarget {
+        tab: Some("signup".into()),
+        ..attach_mode(false)
+    };
+    let session = attached(&without)
+        .prove()
+        .expect("Chrome")
+        .drive(&target, Browser::default())
+        .expect("drives");
+    assert!(
+        !without.methods().iter().any(|m| m.starts_with("WebAuthn.")),
+        "{:?}",
+        without.methods()
+    );
+    drop(session);
 }

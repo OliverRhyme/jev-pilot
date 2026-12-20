@@ -286,6 +286,9 @@ pub struct CdpEngine<W: Wire> {
     refused: bool,
     /// Why Chrome let go of the driven tab, and where it went, once it has.
     let_go: Option<(Box<str>, Option<Box<str>>)>,
+    /// Whether the run holds a WebAuthn virtual authenticator on each tab
+    /// it drives.
+    authenticator: bool,
 }
 
 impl<W: Wire> CdpEngine<W> {
@@ -329,6 +332,7 @@ impl<W: Wire> CdpEngine<W> {
             rows: HashMap::new(),
             refused: false,
             let_go: None,
+            authenticator: false,
         };
         // Listed before discovery starts, because discovery reports every tab
         // already open as if it had just been created, opener and all.
@@ -349,6 +353,47 @@ impl<W: Wire> CdpEngine<W> {
         engine.owned.start_on(tab.as_str(), opened_by_run);
         engine.attach_session(tab.as_str())?;
         Ok(engine)
+    }
+
+    /// Hold a WebAuthn virtual authenticator on the driven tab, and on each
+    /// tab the run moves to, so a passkey prompt is answered by itself: user
+    /// presence and verification succeed, and a passkey made lasts until the
+    /// run lets go of the tab.
+    ///
+    /// One a caller adds from its own DevTools session cannot serve a run:
+    /// Chromium disables a tab's virtual environment as any session on it
+    /// goes away, and every look and every run lets go when it ends. One held
+    /// by the run's own session lives exactly as long as the run.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] when the browser refuses either call.
+    pub fn hold_authenticator(&mut self) -> Result<(), EngineError> {
+        self.authenticator = true;
+        self.add_authenticator()
+    }
+
+    /// Enable WebAuthn on the session and add the authenticator.
+    fn add_authenticator(&mut self) -> Result<(), EngineError> {
+        let failed = |stop| match stop {
+            Stop::Dialog => EngineError::ReadTimedOut,
+            Stop::Failed(e) => e,
+        };
+        self.call("WebAuthn.enable", json!({"enableUI": false}))
+            .map_err(failed)?;
+        self.call(
+            "WebAuthn.addVirtualAuthenticator",
+            json!({"options": {
+                "protocol": "ctap2",
+                "ctap2Version": "ctap2_1",
+                "transport": "internal",
+                "hasResidentKey": true,
+                "hasUserVerification": true,
+                "isUserVerified": true,
+                "automaticPresenceSimulation": true,
+            }}),
+        )
+        .map_err(failed)?;
+        Ok(())
     }
 
     /// Open a new tab on `url` and drive it.
@@ -1177,6 +1222,10 @@ impl<W: Wire> CdpEngine<W> {
         self.browser_call("Target.activateTarget", json!({"targetId": tab.as_str()}))?;
         let old = self.session.clone();
         self.attach_session(tab.as_str())?;
+        // The authenticator on the tab left went with that tab's session.
+        if self.authenticator {
+            self.add_authenticator()?;
+        }
         let _ = self
             .connection
             .send("Target.detachFromTarget", json!({"sessionId": &*old}), None);

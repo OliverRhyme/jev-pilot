@@ -501,6 +501,7 @@ fn every_browser_field_becomes_its_flag() {
                 "https://github.com/login".into()
             ],
             skip: Vec::new(),
+            webauthn: false,
         }),
         "a run waits for Allow as long as the command line does"
     );
@@ -512,6 +513,7 @@ fn every_browser_field_becomes_its_flag() {
             "open": "https://example.test/signup",
             "chrome": "/opt/cft/chrome",
             "headless": true,
+            "webauthn": true,
         },
     }))
     .expect("startable");
@@ -526,6 +528,7 @@ fn every_browser_field_becomes_its_flag() {
             open: Some("https://example.test/signup".into()),
             urls: vec!["https://example.test/signup".into()],
             skip: Vec::new(),
+            webauthn: true,
         })
     );
 }

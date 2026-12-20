@@ -22,6 +22,7 @@ fn target(mode: BrowserMode) -> BrowserTarget {
         open: None,
         urls: Vec::new(),
         skip: Vec::new(),
+        webauthn: false,
     }
 }
 
@@ -53,6 +54,7 @@ fn requests() -> Vec<RunRequest> {
             tab: Some("github.com".into()),
             urls: vec!["https://github.com/signup".into()],
             skip: vec!["Score".into(), "Level".into()],
+            webauthn: true,
             ..target(BrowserMode::Attach {
                 channel: "beta".into(),
                 endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
@@ -78,6 +80,7 @@ fn requests() -> Vec<RunRequest> {
                 "https://example.test/signup".into(),
                 "https://example.test/terms".into(),
             ],
+            webauthn: true,
             ..target(BrowserMode::Fresh {
                 chrome: Some("/opt/cft/chrome".into()),
                 headless: true,

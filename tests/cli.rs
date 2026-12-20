@@ -380,6 +380,7 @@ fn attach_mode_takes_its_channel_endpoint_and_wait() {
         ])),
         Some(BrowserTarget {
             skip: Vec::new(),
+            webauthn: false,
             mode: BrowserMode::Attach {
                 channel: "stable".into(),
                 endpoint: None,
@@ -405,6 +406,7 @@ fn attach_mode_takes_its_channel_endpoint_and_wait() {
         ])),
         Some(BrowserTarget {
             skip: Vec::new(),
+            webauthn: false,
             mode: BrowserMode::Attach {
                 channel: "canary".into(),
                 endpoint: Some("ws://127.0.0.1:9222/devtools/browser/x".into()),
@@ -436,6 +438,7 @@ fn fresh_mode_takes_its_binary_headless_and_addresses() {
         ])),
         Some(BrowserTarget {
             skip: Vec::new(),
+            webauthn: false,
             mode: BrowserMode::Fresh {
                 chrome: Some("/opt/cft/chrome".into()),
                 headless: true,
@@ -454,6 +457,7 @@ fn fresh_mode_takes_its_binary_headless_and_addresses() {
 fn observe_and_devices_take_the_browser_flags_too() {
     let fresh = Some(BrowserTarget {
         skip: Vec::new(),
+        webauthn: false,
         mode: BrowserMode::Fresh {
             chrome: None,
             headless: true,
@@ -905,6 +909,39 @@ fn skip_row_is_a_browser_flag() {
             "Do the thing".to_owned()
         ])
         .is_err()
+    );
+}
+
+/// `--webauthn` gives a run's tab a virtual authenticator of its own, so a
+/// passkey prompt is answered. Only over DevTools (attach and fresh): through
+/// the extension the tab is the owner's own Chrome, whose passkeys are real.
+#[test]
+fn webauthn_is_a_browser_flag_for_attach_and_fresh() {
+    let fresh = browser_of(parsed(&[
+        "--browser",
+        "fresh",
+        "--headless",
+        "--webauthn",
+        "Sign up with a passkey",
+    ]))
+    .expect("a browser target");
+    assert!(fresh.webauthn);
+    let attach = browser_of(parsed(&[
+        "--browser",
+        "attach",
+        "--webauthn",
+        "Sign in with a passkey",
+    ]))
+    .expect("a browser target");
+    assert!(attach.webauthn);
+    let plain = browser_of(parsed(&["--browser", "attach", "Sign in"])).expect("a browser target");
+    assert!(!plain.webauthn);
+
+    let refused = |words: &[&str]| parse(words.iter().map(|w| (*w).to_owned())).is_err();
+    assert!(refused(&["--webauthn", "Sign in"]), "needs a browser");
+    assert!(
+        refused(&["--browser", "extension", "--webauthn", "Sign in"]),
+        "not through the extension"
     );
 }
 
