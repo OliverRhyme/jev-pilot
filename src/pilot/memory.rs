@@ -292,6 +292,14 @@ impl Memory {
                     Key::Other => {}
                 }
                 self.did(did);
+                // Both the caller and the model read what was done lately as
+                // what happened, so an act that was never made says so there
+                // as well as in what the next step is told.
+                // The device's own words say why ("the tap was not made: …").
+                if refused && let Some(listed) = self.lately.last_mut() {
+                    listed.push_str(" — ");
+                    listed.push_str(said.unwrap_or("not made"));
+                }
                 // A command the device refused was never made: choosing it
                 // again is not a repeat. Measured on GitHub: Unstar was
                 // refused once, and the guard against repeating turned the

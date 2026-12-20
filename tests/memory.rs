@@ -473,3 +473,30 @@ fn a_refused_key_press_does_not_count() {
 
     assert_eq!(memory.entered(), 1, "a refused delete takes nothing back");
 }
+
+/// What the run did lately is read by the caller and by the model as what
+/// happened, so an act the device refused says so wherever it is listed, not
+/// only in the previous action. Measured: "Typed \"Hello\" into Title" read
+/// as done while the field stayed empty, and the model pressed Add it next.
+#[test]
+fn a_refused_act_is_listed_lately_as_not_made() {
+    let mut memory = Memory::new();
+    memory.arrive(1, false);
+    memory.end(Ended::Acted {
+        did: "Typed \"Hello\" into Title",
+        refused: true,
+        moved: false,
+        said: Some("the tap was not made: p covers it"),
+        key: Key::Other,
+    });
+    memory.arrive(1, false);
+    memory.end(moved("Tapped Add it"));
+
+    assert_eq!(
+        memory.lately(),
+        [
+            "Typed \"Hello\" into Title — the tap was not made: p covers it",
+            "Tapped Add it",
+        ]
+    );
+}
