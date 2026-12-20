@@ -864,9 +864,11 @@ fn a_press_that_hits_its_node_clicks() {
         })
         .expect("performs");
 
+    // The sign-up page was read scrolled 120px down, and the hit test takes
+    // the point on the page; the click is made in the viewport.
     let mut expected = vec![
         json!({"method": "Page.getFrameTree", "params": {}, "sessionId": SESSION}),
-        json!({"method": "DOM.getNodeForLocation", "params": {"x": 120, "y": 19, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}, "sessionId": SESSION}),
+        json!({"method": "DOM.getNodeForLocation", "params": {"x": 120, "y": 139, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}, "sessionId": SESSION}),
     ];
     expected.extend(click_at(120.0, 19.0));
     assert_eq!(without_ids(command_traffic(&script)), expected);
@@ -1159,6 +1161,7 @@ fn a_press_on_an_off_screen_row_scrolls_measures_then_hit_tests() {
         json!({"method": "Page.getFrameTree", "params": {}, "sessionId": SESSION}),
         json!({"method": "DOM.scrollIntoViewIfNeeded", "params": {"backendNodeId": 34}, "sessionId": SESSION}),
         json!({"method": "DOM.getBoxModel", "params": {"backendNodeId": 34}, "sessionId": SESSION}),
+        json!({"method": "Page.getLayoutMetrics", "params": {}, "sessionId": SESSION}),
         json!({"method": "DOM.getNodeForLocation", "params": {"x": 58, "y": 299, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false}, "sessionId": SESSION}),
     ];
     expected.extend(click_at(58.0, 299.0));
@@ -3197,7 +3200,6 @@ fn a_tab_opened_without_a_target_id_is_an_error() {
     assert!(reply.get("result").is_none(), "{reply}");
 }
 
-
 /// A field the page requires is marked so: a submit that does nothing while
 /// one is empty was blocked by the browser's own check, and the run can say so.
 #[test]
@@ -3238,6 +3240,58 @@ fn a_required_field_is_read_as_required() {
     let read =
         translate(&raw, "M", &OwnedTabs::default(), &mut Loaders::default()).expect("translates");
 
-    let why = read.nodes.iter().find(|n| &*n.name == "Why").expect("the field");
+    let why = read
+        .nodes
+        .iter()
+        .find(|n| &*n.name == "Why")
+        .expect("the field");
     assert!(why.states.required);
+}
+
+/// Chrome's hit test takes a point on the page, not in the viewport, so on a
+/// scrolled page the scroll is added. Measured on a page loaded at an anchor
+/// (scrollY 176): every tap on a field in the lower part of the viewport was
+/// refused as covered by the paragraph drawn 176px above it.
+#[test]
+fn a_press_on_a_scrolled_page_hit_tests_the_point_on_the_page() {
+    let script = Script::new();
+    script_attach(&script);
+    let mut metrics = signup::load("layout-metrics");
+    metrics["cssVisualViewport"]["pageY"] = json!(176);
+    script
+        .on("Page.getFrameTree", signup::load("frame-tree"))
+        .on("Accessibility.getFullAXTree", signup::load("ax-0"))
+        .on("Accessibility.getFullAXTree", signup::load("ax-1"))
+        .on("DOMSnapshot.captureSnapshot", signup::load("snapshot"))
+        .on("Page.getLayoutMetrics", metrics)
+        .on("Target.getTargets", signup::load("targets"))
+        .on(
+            "Page.createIsolatedWorld",
+            json!({"executionContextId": 41}),
+        )
+        .on(
+            "Runtime.callFunctionOn",
+            json!({"result": {"type": "object", "value": {"quiet": 250, "mutations": 3}}}),
+        );
+    let mut engine =
+        CdpEngine::attach(script.clone(), &TabKey::new(signup::TARGET), false).expect("attaches");
+    engine.read().expect("reads");
+    script.clear_sent();
+    script_press_email(&script, Answer::Result(json!({})));
+    script_settle(&script, 3);
+
+    engine
+        .perform(&BrowserCommand::Press {
+            at: Point { x: 120, y: 19 },
+            node: email(),
+        })
+        .expect("performs");
+
+    assert_eq!(
+        script.params_of("DOM.getNodeForLocation"),
+        [
+            json!({"x": 120, "y": 195, "includeUserAgentShadowDOM": false, "ignorePointerEventsNone": false})
+        ]
+    );
+    assert!(!engine.refused(), "{:?}", engine.outcome());
 }
