@@ -1019,3 +1019,64 @@ fn an_empty_required_field_says_it_is_required() {
         ]
     );
 }
+
+fn placed(role: &str, name: &str, x: f64, y: f64, width: f64) -> PageNode {
+    let mut placed = node(role, name, y);
+    placed.bounds = Some(PageBox {
+        x,
+        y,
+        width,
+        height: 20.0,
+    });
+    placed.key = NodeKey::new(format!("n:{role}:{name}:{x}:{y}"));
+    placed
+}
+
+/// Each table row in view is said once, as a line in column order that keeps
+/// its key cell, a link included. Read as loose words, a row's cells reached
+/// the judge cut off from the row's key and out of column order, and "The
+/// CASE-0017 row shows Overdue" was judged false with both on screen.
+#[test]
+fn a_table_row_is_said_as_one_line_in_column_order() {
+    let snapshot = Browser::default().snapshot_from(&read(vec![
+        placed("columnheader", "Case", 100.0, 100.0, 100.0),
+        placed("columnheader", "Title", 200.0, 100.0, 100.0),
+        placed("columnheader", "Next deadline", 300.0, 100.0, 200.0),
+        placed("cell", "CASE-0016", 100.0, 130.0, 100.0),
+        placed("link", "CASE-0016", 102.0, 131.0, 80.0),
+        placed("cell", "Case title number 6", 200.0, 130.0, 100.0),
+        placed("StaticText", "Case title number 6", 202.0, 131.0, 90.0),
+        placed("cell", "None", 300.0, 130.0, 200.0),
+        placed("StaticText", "None", 302.0, 131.0, 40.0),
+        placed("cell", "CASE-0017", 100.0, 160.0, 100.0),
+        placed("link", "CASE-0017", 102.0, 161.0, 80.0),
+        placed("cell", "Case title number 7", 200.0, 160.0, 100.0),
+        placed("StaticText", "Case title number 7", 202.0, 161.0, 90.0),
+        placed(
+            "cell",
+            "Overdue First notice, was due 20 Dec 00:38",
+            300.0,
+            160.0,
+            200.0,
+        ),
+        placed(
+            "StaticText",
+            "First notice, was due 20 Dec 00:38",
+            360.0,
+            160.5,
+            130.0,
+        ),
+        placed("StaticText", "Overdue", 302.0, 161.0, 50.0),
+    ]));
+
+    let said = notices(&snapshot);
+    for line in [
+        "Case | Title | Next deadline",
+        "CASE-0016 | Case title number 6 | None",
+        "CASE-0017 | Case title number 7 | Overdue First notice, was due 20 Dec 00:38",
+    ] {
+        assert!(said.iter().any(|s| s == line), "{line:?} in {said:?}");
+    }
+    assert!(!said.iter().any(|s| s == "Overdue"), "{said:?}");
+    assert_eq!(labels(&snapshot), ["CASE-0016", "CASE-0017"]);
+}

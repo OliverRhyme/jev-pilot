@@ -479,19 +479,18 @@ fn tasks_snapshot() -> jev_pilot::snapshot::Snapshot {
 }
 
 /// Chrome names a table cell after the text inside it, and that name is not
-/// said by anything else, so the cell's text is the page's words.
+/// said by anything else, so the cell's text is the page's words: a row's
+/// cells as one line, left to right. A cell holding the row's form is named
+/// after its controls ("Why Reassign"), and is not among them.
 #[test]
 fn the_screen_says_what_table_cells_hold() {
     let snapshot = tasks_snapshot();
     let said: Vec<String> = snapshot.notices().map(ToString::to_string).collect();
 
     for words in [
-        "Task",
-        "Title",
-        "T-002",
-        "Check edge DNS",
-        "T-003",
-        "Rotate signing keys",
+        "Task | Title",
+        "T-002 | Check edge DNS",
+        "T-003 | Rotate signing keys",
     ] {
         assert!(said.iter().any(|s| s == words), "{words:?} not in {said:?}");
     }
