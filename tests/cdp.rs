@@ -3294,3 +3294,89 @@ fn a_press_on_a_scrolled_page_hit_tests_the_point_on_the_page() {
     );
     assert!(!engine.refused(), "{:?}", engine.outcome());
 }
+
+/// With an authenticator asked for, the run's own session on the tab enables
+/// WebAuthn and adds a virtual authenticator that answers every passkey
+/// prompt by itself. A caller's own authenticator does not survive a run's
+/// session letting go of the tab, so the run holds one of its own.
+#[test]
+fn an_engine_holding_an_authenticator_adds_one_to_its_tab() {
+    let (script, mut engine) = engine_after_read();
+    script.on("WebAuthn.enable", json!({}));
+    script.on(
+        "WebAuthn.addVirtualAuthenticator",
+        json!({"authenticatorId": "A1"}),
+    );
+
+    engine.hold_authenticator().expect("adds it");
+
+    assert_eq!(
+        without_ids(script.sent()),
+        [
+            json!({"method": "WebAuthn.enable", "params": {"enableUI": false}, "sessionId": SESSION}),
+            json!({"method": "WebAuthn.addVirtualAuthenticator", "params": {"options": {
+                "protocol": "ctap2",
+                "ctap2Version": "ctap2_1",
+                "transport": "internal",
+                "hasResidentKey": true,
+                "hasUserVerification": true,
+                "isUserVerified": true,
+                "automaticPresenceSimulation": true,
+            }}, "sessionId": SESSION}),
+        ]
+    );
+}
+
+/// A tab the run moves to gets an authenticator too: the one on the tab it
+/// left went with that tab's session.
+#[test]
+fn an_authenticator_follows_the_run_to_another_tab() {
+    let (script, mut engine) = engine_after_read();
+    script.on("WebAuthn.enable", json!({}));
+    script.on(
+        "WebAuthn.addVirtualAuthenticator",
+        json!({"authenticatorId": "A1"}),
+    );
+    engine.hold_authenticator().expect("adds it");
+    script_press_email(
+        &script,
+        Answer::EventsThen(
+            vec![
+                json!({"method": "Target.targetCreated", "params": {"targetInfo": {"targetId": "T2", "type": "page", "title": "Results", "url": "https://example.test/results", "attached": false, "openerId": signup::TARGET, "canAccessOpener": false}}}),
+            ],
+            Box::new(Answer::Result(json!({}))),
+        ),
+    );
+    script_settle(&script, 3);
+    engine
+        .perform(&BrowserCommand::Press {
+            at: Point { x: 120, y: 19 },
+            node: email(),
+        })
+        .expect("performs");
+    script.clear_sent();
+    script.on("Target.activateTarget", json!({}));
+    script.on("Target.attachToTarget", json!({"sessionId": "S2"}));
+    script.on("Page.enable", json!({}));
+    script.on("WebAuthn.enable", json!({}));
+    script.on(
+        "WebAuthn.addVirtualAuthenticator",
+        json!({"authenticatorId": "A2"}),
+    );
+
+    engine
+        .perform(&BrowserCommand::SwitchTab(TabKey::new("T2")))
+        .expect("switches");
+
+    let on_new_tab: Vec<Value> = script
+        .sent()
+        .into_iter()
+        .filter(|m| m["sessionId"] == "S2")
+        .map(|m| m["method"].clone())
+        .collect();
+    assert!(
+        on_new_tab.contains(&json!("WebAuthn.enable"))
+            && on_new_tab.contains(&json!("WebAuthn.addVirtualAuthenticator")),
+        "{on_new_tab:?}"
+    );
+}

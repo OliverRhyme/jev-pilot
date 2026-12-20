@@ -164,7 +164,10 @@ screen, and the loop does not know which it is driving.
     `DOM.getNodeForLocation`; a refused click is an outcome, not an error. Alerts are accepted and
     kept for the next read; other dialogs are held, and while one is held a read is the dialog
     alone, because Chrome answers nothing on that tab's session under it. Settling waits for a
-    navigation, its load, and a quiet DOM watched from an isolated world.
+    navigation, its load, and a quiet DOM watched from an isolated world. With `--webauthn`
+    (attach and fresh), `hold_authenticator` adds a WebAuthn virtual authenticator from the run's
+    own session, and again on each tab switched to: one a caller adds from its own session is torn
+    down whenever any session lets go of the tab.
   - `cdp` builds requests and parses replies as JSON values; `transport` is the `Wire` trait, the
     socket, and a `Connection` that matches replies by id and queues events; `read` turns raw
     replies into a `PageRead`; `input` holds the input events and the engine's fixed page scripts.

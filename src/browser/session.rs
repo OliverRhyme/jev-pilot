@@ -154,7 +154,7 @@ impl<W: Wire, S> Proved<W, S> {
             choice,
             sites_only: target.sites_only(),
         };
-        let engine = match (&target.open, started.is_some()) {
+        let mut engine = match (&target.open, started.is_some()) {
             (Some(url), false) => CdpEngine::open(wire, url)?,
             (open, true) if target.tab.is_none() => {
                 let tab = choose_tab(&tabs, None).map_err(unchosen)?;
@@ -169,6 +169,9 @@ impl<W: Wire, S> Proved<W, S> {
                 CdpEngine::attach(wire, &tab.key, started.is_some())?
             }
         };
+        if target.webauthn {
+            engine.hold_authenticator()?;
+        }
         Ok(Session {
             device: BrowserDevice::with_platform(engine, platform),
             started,
