@@ -1543,6 +1543,10 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         // Whether every criterion has held on every step so far. Claims true
         // before the work began, and never false since, say nothing about it.
         let mut held_all_along = true;
+        // The drop-downs this run has set. One always shows a choice, so it
+        // is never empty, and what was set is told apart from a default only
+        // by having set it.
+        let mut chosen: Vec<Box<str>> = Vec::new();
         // One more than the budget: the last pass only looks. A run whose
         // final step did the job would otherwise report running out, which
         // reads the same as getting nowhere.
@@ -1675,11 +1679,19 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .filter(|(_, element)| has_words(element))
                 .map(|(_, element)| &*element.label)
                 .collect();
-            // The one empty field there are words for, when there is exactly
-            // one: what an unsure step fills in rather than asking about.
+            // The fields waiting for the words the run has for them: empty
+            // ones, and drop-downs the run has not yet set. A drop-down always
+            // shows a choice, so "empty" never described one, and a form went
+            // with its default although its words were given. With exactly
+            // one, an unsure step fills it in rather than asking about it.
+            let unset = |handle: ElementRef, element: &Element| {
+                snapshot.is_field_only(handle).unwrap_or(false) && !chosen.contains(&element.label)
+            };
             let fillable: Vec<ElementRef> = fields
                 .iter()
-                .filter(|(_, element)| is_empty(element) && has_words(element))
+                .filter(|(handle, element)| {
+                    (is_empty(element) || unset(*handle, element)) && has_words(element)
+                })
                 .map(|(handle, _)| *handle)
                 .collect();
             let fill_in = (self.types && fillable.len() == 1).then(|| fillable[0]);
@@ -1760,6 +1772,17 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 && decided.as_ref().is_ok_and(goes_on)
             {
                 decided = Err(Indecision::PlanDone);
+            }
+            // A tap on a field waiting for words the run has is how the model
+            // says "this one": a tap alone focuses it and changes nothing to
+            // see, so it was tapped again and again. Measured on a form with
+            // words for each of its three fields: three taps on the first,
+            // then a question, for every field in turn.
+            if self.types
+                && let Ok(Decision::Ready(Act::Tap(row))) = decided
+                && fillable.contains(&row)
+            {
+                decided = Ok(Decision::NeedsText { into: row });
             }
             if let Ok(decision) = &decided
                 && let Some((row, item)) = self.avoided(decision, &snapshot)
@@ -2222,6 +2245,13 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         self.verify_typed(&snapshot, &act, name, value)?;
                     }
                     drop(typed);
+                    if !refused
+                        && let Act::TypeText { into, .. } = &act
+                        && snapshot.is_field_only(*into).unwrap_or(false)
+                        && let Ok(field) = snapshot.resolve(*into)
+                    {
+                        chosen.push(field.label.clone());
+                    }
                     memory.end(Ended::Acted {
                         did: &did,
                         refused,

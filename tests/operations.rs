@@ -565,11 +565,15 @@ mod browser {
         assert_eq!(rows, ["Search", "Go"]);
         assert_eq!(catalog.targets(), 2);
 
-        // An escalation numbers every row, and may not tap this one either.
+        // An escalation numbers every row, and a tap on this one is taken
+        // as choosing it: the option is typed in, as for a field. Refused,
+        // a person who tapped a listed drop-down was told it was not
+        // offered.
+        let country = snapshot.refs().next().map(|(handle, _)| handle);
         assert_eq!(
             catalog.act_from(Operation::Tap, Some(0)),
-            Err(Indecision::NotOffered {
-                what: "row 0".into()
+            Ok(Decision::NeedsText {
+                into: country.expect("a row")
             }),
         );
         assert!(catalog.act_from(Operation::Tap, Some(1)).is_ok());

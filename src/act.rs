@@ -1364,11 +1364,17 @@ impl Catalog {
                     what: format!("row {position}").into_boxed_str(),
                 })?;
         // Every row is numbered, so that whoever answers is shown them all,
-        // and a row that is only a field is one of them. It is typed into.
+        // and a row that is only a field is one of them. It is typed into, so
+        // a tap on it is taken as choosing it: refused, a person who tapped a
+        // listed drop-down was told it was not offered.
         if self.field_only.contains(&handle) {
-            return Err(Indecision::NotOffered {
-                what: format!("row {position}").into_boxed_str(),
-            });
+            return if self.supported.contains(&Operation::TypeText) {
+                Ok(Decision::NeedsText { into: handle })
+            } else {
+                Err(Indecision::NotOffered {
+                    what: format!("row {position}").into_boxed_str(),
+                })
+            };
         }
         Self::targeted(operation, handle).map(Decision::Ready)
     }
