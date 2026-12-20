@@ -1547,6 +1547,8 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         // is never empty, and what was set is told apart from a default only
         // by having set it.
         let mut chosen: Vec<Box<str>> = Vec::new();
+        // What this run has typed, as it tells it: words into a field.
+        let mut typed_before: Vec<String> = Vec::new();
         // One more than the budget: the last pass only looks. A run whose
         // final step did the job would otherwise report running out, which
         // reads the same as getting nowhere.
@@ -2081,6 +2083,39 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 }
             };
 
+            // A plan is steps to do once. The same words typed into the same
+            // field a second time is the plan started over on the page its
+            // last step led to, with its submit next. Measured: a task added,
+            // then typed and sent again on the empty form the page showed.
+            let act = if !self.plan.is_empty()
+                && matches!(act, Act::TypeText { .. })
+                && typed_before.contains(&recount(&act, &snapshot))
+            {
+                let because = Indecision::Again {
+                    did: recount(&act, &snapshot).into(),
+                };
+                let taken = Taken {
+                    goal,
+                    step: index,
+                    snapshot: &snapshot,
+                    catalog: &catalog,
+                    answers: &answers,
+                    previous: previous.as_deref(),
+                    lately: &recent,
+                };
+                let asking = std::time::Instant::now();
+                let answered = self.consult(&taken, &because);
+                timing.waited_since(asking);
+                if let Some(Decision::Ready(instead)) = answered? {
+                    instead
+                } else {
+                    self.report(&told, &timing, None, false);
+                    return Ok(Ending::Uncertain { because });
+                }
+            } else {
+                act
+            };
+
             // A verdict ends the run. It resolves to no command, so without
             // this the loop carries on driving a screen it has just declared
             // finished — and the goal-met guard hides that whenever the two
@@ -2252,15 +2287,12 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                     // browser's own check, which shows nothing a read can
                     // see. Measured: Reassign pressed four times with the Why
                     // beside it empty.
-                    if !moved
-                        && !refused
-                        && self.outcome.is_none()
-                        && matches!(act, Act::Tap(_))
-                    {
+                    if !moved && !refused && self.outcome.is_none() && matches!(act, Act::Tap(_)) {
                         let left: Vec<&str> = snapshot
                             .refs()
                             .filter(|(_, element)| {
-                                element.editable && element.detail.as_deref() == Some(REQUIRED_EMPTY)
+                                element.editable
+                                    && element.detail.as_deref() == Some(REQUIRED_EMPTY)
                             })
                             .map(|(_, element)| &*element.label)
                             .collect();
@@ -2271,6 +2303,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                                     .into(),
                             );
                         }
+                    }
+                    if !refused && matches!(act, Act::TypeText { .. }) {
+                        typed_before.push(did.clone());
                     }
                     if !refused
                         && let Act::TypeText { into, .. } = &act

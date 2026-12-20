@@ -643,6 +643,13 @@ pub enum Indecision {
     /// run with nothing left to do went looking for more and changed a
     /// record its goal had said to leave alone.
     PlanDone,
+    /// A planned run chose to type into a field the very words it has
+    /// already typed there, which is the plan being started over: a plan is
+    /// steps to do once, and its submit would be pressed a second time.
+    Again {
+        /// The act, as the run tells it.
+        did: Box<str>,
+    },
     /// The row chosen names an item the caller said to leave alone, and
     /// whether to touch it is the caller's to say.
     Avoided {
@@ -685,6 +692,11 @@ impl fmt::Display for Indecision {
             Self::Avoided { row, item } => write!(
                 f,
                 "the row chosen, {row}, names {item}, which is to be left alone"
+            ),
+            Self::Again { did } => write!(
+                f,
+                "this would do again what the run has already done: {did}. The plan may be \
+                 done already; finish with done or blocked, or say what is left"
             ),
             Self::PlanDone => write!(
                 f,
