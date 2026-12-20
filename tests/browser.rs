@@ -996,3 +996,26 @@ fn password_and_one_time_code_fields_are_secret_fields() {
     assert!(!field("TEXTAREA", &[("name", "otp")]));
     assert!(!field("SELECT", &[("name", "pin")]));
 }
+
+/// An empty field the page requires says so, since a submit is blocked while
+/// it is empty and nothing on the page changes to say why.
+#[test]
+fn an_empty_required_field_says_it_is_required() {
+    let mut why = node("textbox", "Why", 100.0);
+    why.states.editable = true;
+    why.states.required = true;
+    let mut also = node("textbox", "Also", 140.0);
+    also.states.editable = true;
+    also.states.required = true;
+    also.value = Some("held".into());
+
+    let snapshot = Browser::default().snapshot_from(&read(vec![why, also]));
+
+    assert_eq!(
+        rows(&snapshot),
+        [
+            ("Why".to_owned(), Some("empty, required".to_owned())),
+            ("Also".to_owned(), Some("held".to_owned())),
+        ]
+    );
+}

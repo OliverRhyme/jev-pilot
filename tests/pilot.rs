@@ -2648,3 +2648,62 @@ fn an_unsure_step_sets_a_drop_down_it_has_words_for_once() {
 
     assert_eq!(pilot.device().typed, ["p3"], "set once, and not again");
 }
+
+
+/// A form whose one field the page requires, which nothing fills in.
+struct Required;
+
+impl Device for Required {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        use jev_pilot::snapshot::{Bounds, Element};
+        Ok(Snapshot::new(vec![
+            Element {
+                label: "Why".into(),
+                detail: Some("empty, required".into()),
+                editable: true,
+                bounds: Bounds::from_origin_size(0, 0, 400, 80),
+            },
+            Element {
+                label: "Reassign".into(),
+                detail: None,
+                editable: false,
+                bounds: Bounds::from_origin_size(0, 200, 400, 80),
+            },
+        ])
+        .expect("a screen"))
+    }
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
+    }
+}
+
+/// A submit that changes nothing while a required field is empty was blocked
+/// by the browser's own check, and the next step is told which field it was.
+/// Measured: Reassign pressed four times with the Why beside it empty, each
+/// counted only as a step that left the screen as it was.
+#[test]
+fn a_press_that_changes_nothing_names_the_required_field_left_empty() {
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let judge = Recording {
+        seen: std::rc::Rc::clone(&seen),
+        turns: std::cell::RefCell::new(vec![
+            answer("tap", Some("A2"), 0.95, 0.1),
+            answer("done", None, 0.99, 0.97),
+        ]),
+    };
+    let mut pilot = Pilot::new(Required, judge);
+
+    pilot.pursue("reassign it").expect("the run completes");
+
+    let seen = seen.borrow();
+    let previous = seen[1]["previous_action"].as_str().unwrap_or_default();
+    assert!(
+        previous.contains("Why is required and still empty"),
+        "{previous}"
+    );
+    assert_eq!(seen[1]["empty_fields"], serde_json::json!(["Why"]), "{}", seen[1]);
+}

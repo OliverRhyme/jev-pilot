@@ -794,6 +794,7 @@ impl Words {
             match value {
                 Some(value) => Some(value),
                 None if nameless => None,
+                None if states.required => Some("empty, required".to_owned()),
                 None => Some("empty".to_owned()),
             }
         };

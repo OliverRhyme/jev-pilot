@@ -3196,3 +3196,48 @@ fn a_tab_opened_without_a_target_id_is_an_error() {
     assert!(reply["error"]["message"].is_string(), "{reply}");
     assert!(reply.get("result").is_none(), "{reply}");
 }
+
+
+/// A field the page requires is marked so: a submit that does nothing while
+/// one is empty was blocked by the browser's own check, and the run can say so.
+#[test]
+fn a_required_field_is_read_as_required() {
+    let snapshot = json!({
+        "strings": ["", "#document", "BODY", "INPUT", "Form"],
+        "documents": [{
+            "title": 4, "frameId": 0, "scrollOffsetX": 0, "scrollOffsetY": 0,
+            "nodes": {
+                "parentIndex": [-1, 0, 1],
+                "nodeName": [1, 2, 3],
+                "backendNodeId": [1, 2, 3],
+                "attributes": [[], [], []],
+                "isClickable": {"index": []},
+                "contentDocumentIndex": {"index": [], "value": []}
+            },
+            "layout": {
+                "nodeIndex": [0, 1, 2],
+                "bounds": [[0, 0, 800, 600], [0, 0, 800, 600], [10, 10, 200, 30]],
+                "paintOrders": [0, 1, 2],
+                "clientRects": [[], [], []]
+            }
+        }]
+    });
+    let ax = json!({"nodes": [
+        {"nodeId": "1", "ignored": false, "role": {"value": "RootWebArea"}, "name": {"value": "Form"}, "childIds": ["3"], "backendDOMNodeId": 1},
+        {"nodeId": "3", "ignored": false, "role": {"value": "textbox"}, "name": {"value": "Why"}, "parentId": "1", "childIds": [], "backendDOMNodeId": 3,
+         "properties": [{"name": "editable", "value": {"type": "token", "value": "plaintext"}}, {"name": "required", "value": {"type": "boolean", "value": true}}]}
+    ]});
+    let raw = RawRead {
+        frame_tree: json!({"frameTree": {"frame": {"id": "M", "loaderId": "L", "url": "https://example.test/"}}}),
+        ax_trees: vec![("M".into(), ax)],
+        snapshot,
+        layout_metrics: json!({"cssVisualViewport": {"clientWidth": 800, "clientHeight": 600, "pageX": 0, "pageY": 0}}),
+        targets: json!({"targetInfos": []}),
+    };
+
+    let read =
+        translate(&raw, "M", &OwnedTabs::default(), &mut Loaders::default()).expect("translates");
+
+    let why = read.nodes.iter().find(|n| &*n.name == "Why").expect("the field");
+    assert!(why.states.required);
+}

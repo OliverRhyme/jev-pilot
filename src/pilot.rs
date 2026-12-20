@@ -1658,7 +1658,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 .refs()
                 .filter(|(_, element)| element.editable)
                 .collect();
-            let is_empty = |element: &Element| element.detail.as_deref() == Some("empty");
+            let is_empty = |element: &Element| {
+                matches!(element.detail.as_deref(), Some("empty" | REQUIRED_EMPTY))
+            };
             let field_elements: Vec<&Element> =
                 fields.iter().map(|(_, element)| *element).collect();
             let has_words = |element: &Element| {
@@ -2245,6 +2247,31 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                         self.verify_typed(&snapshot, &act, name, value)?;
                     }
                     drop(typed);
+                    // A press that changed nothing while a field the page
+                    // requires is empty was most likely blocked by the
+                    // browser's own check, which shows nothing a read can
+                    // see. Measured: Reassign pressed four times with the Why
+                    // beside it empty.
+                    if !moved
+                        && !refused
+                        && self.outcome.is_none()
+                        && matches!(act, Act::Tap(_))
+                    {
+                        let left: Vec<&str> = snapshot
+                            .refs()
+                            .filter(|(_, element)| {
+                                element.editable && element.detail.as_deref() == Some(REQUIRED_EMPTY)
+                            })
+                            .map(|(_, element)| &*element.label)
+                            .collect();
+                        if !left.is_empty() {
+                            let verb = if left.len() == 1 { "is" } else { "are" };
+                            self.outcome = Some(
+                                format!("{} {verb} required and still empty", left.join(", "))
+                                    .into(),
+                            );
+                        }
+                    }
                     if !refused
                         && let Act::TypeText { into, .. } = &act
                         && snapshot.is_field_only(*into).unwrap_or(false)
@@ -2285,6 +2312,9 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
         Ok(Ending::OutOfSteps { limit: self.limit })
     }
 }
+
+/// How a field the page requires reads while it is empty.
+const REQUIRED_EMPTY: &str = "empty, required";
 
 /// Take back a yes to any claim whose quoted words are on screen only as
 /// what a field holds.
