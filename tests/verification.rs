@@ -636,3 +636,121 @@ fn a_refused_verdict_is_still_a_step_in_the_record() {
     assert_eq!(ending, Ending::Finished(Outcome::Achieved));
     assert_eq!(seen.borrow().as_slice(), [(1, false), (2, false)]);
 }
+
+/// A screen that reads fine and offers nothing to press: an order
+/// confirmation, an OAuth client's "you can close this tab".
+struct Confirmation;
+
+impl Device for Confirmation {
+    type Error = Infallible;
+    fn platform(&self) -> &dyn Platform {
+        &Android
+    }
+    fn observe(&mut self) -> Result<Snapshot, Infallible> {
+        Ok(Snapshot::new(Vec::new())
+            .expect("a screen")
+            .saying(vec!["Receipt".into(), "Your order is confirmed.".into()]))
+    }
+    fn perform(&mut self, _command: &Command) -> Result<Performed, Infallible> {
+        Ok(Performed::Done)
+    }
+}
+
+/// A screen with words on it and no rows is not an empty one. Measured on an
+/// order confirmation: the goal met and the claim true at 1.00, Finish chosen
+/// four times, each refused as "the screen was empty", and the run ran out of
+/// steps.
+#[test]
+fn a_screen_with_words_and_nothing_to_press_can_end_achieved() {
+    let mut pilot = Pilot::new(Confirmation, Scripted::new(vec![verdict(0.97); 5]))
+        .confirming(["The page says Your order is confirmed."])
+        .limited_to(4);
+
+    assert_eq!(
+        pilot
+            .pursue("Check the order is confirmed")
+            .expect("completes"),
+        Ending::Finished(Outcome::Achieved)
+    );
+}
+
+/// An error page the caller asked to read, and whose claims hold, is the
+/// goal. Measured: "Report what the page says about the client" on an OAuth
+/// error page, the goal met and the claim true, and the run ended
+/// ErrorScreen.
+#[test]
+fn an_error_screen_that_is_the_goal_ends_achieved() {
+    let mut answer = verdict(0.97);
+    answer["is_error_screen"] = serde_json::json!({ "type": "noul", "noul": 0.99 });
+    let mut pilot = Pilot::new(Fake::default(), Scripted::new(vec![answer]))
+        .confirming(["The page says the requested client does not exist"]);
+
+    assert_eq!(
+        pilot
+            .pursue("Report what the page says about the client")
+            .expect("completes"),
+        Ending::Finished(Outcome::Achieved)
+    );
+}
+
+/// An error page that offers what the plan says to do next is a screen to act
+/// on. Measured on an app that answers a refused form with the form again and
+/// a "Send it again" button: the run ended ErrorScreen with nothing done.
+#[test]
+fn an_error_screen_offering_the_planned_step_is_acted_on() {
+    let on_error = |op: serde_json::Value| {
+        let mut answer = op;
+        answer["is_error_screen"] = serde_json::json!({ "type": "noul", "noul": 0.99 });
+        answer
+    };
+    let mut pilot = Pilot::new(
+        Fake::default(),
+        Scripted::new(vec![
+            on_error(serde_json::json!({
+                "operation": { "type": "choice", "choice": "tap", "confidence": 0.95 },
+                "tap_target": { "type": "choice", "choice": "A3", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "check_0": { "type": "noul", "noul": 0.02 },
+            })),
+            on_error(serde_json::json!({
+                "operation": { "type": "choice", "choice": "back", "confidence": 0.95 },
+                "goal_met": { "type": "score", "score": 0.2, "confidence": 0.9 },
+                "check_0": { "type": "noul", "noul": 0.02 },
+            })),
+        ]),
+    )
+    .following(["Press Send it again"])
+    .confirming(["The page says Saved"])
+    .limited_to(1);
+
+    let ending = pilot.pursue("send the form again").expect("completes");
+
+    assert!(
+        pilot
+            .device()
+            .performed
+            .iter()
+            .any(|c| matches!(c, Command::Tap(_))),
+        "the planned step was taken: {ending:?}, {:?}",
+        pilot.device().performed,
+    );
+}
+
+/// An error page with nothing the run means to do still ends it.
+#[test]
+fn an_error_screen_with_nothing_to_do_ends_the_run() {
+    let mut answer = keep_going();
+    answer["is_error_screen"] = serde_json::json!({ "type": "noul", "noul": 0.99 });
+    let mut pilot = Pilot::new(Fake::default(), Scripted::new(vec![answer]))
+        .confirming(["The page says Saved"]);
+
+    assert_eq!(
+        pilot.pursue("save it").expect("completes"),
+        Ending::ErrorScreen
+    );
+    assert!(
+        pilot.device().performed.is_empty(),
+        "nothing was done: {:?}",
+        pilot.device().performed
+    );
+}

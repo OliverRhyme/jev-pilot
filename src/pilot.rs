@@ -1791,31 +1791,23 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 });
             }
 
-            if answers.is_error_screen.noul > self.certainty {
-                self.report(&told, &timing, None, false);
-                return Ok(Ending::ErrorScreen);
-            }
             // A screen with nothing on it is not evidence. Mid-transition the
             // hierarchy comes back empty, every question is then answered from
             // nothing, and a confident yes is a judgement about an empty room.
-            let blind = snapshot.is_empty();
+            // A screen that says something is not empty, though it offers
+            // nothing to press: an order confirmation, or a "you can close
+            // this tab" page, is where many runs end. Measured: on such a
+            // page Finish was chosen at 1.00 four times, each refused as an
+            // empty screen, and the run ran out of steps.
+            let blind = snapshot.is_empty() && snapshot.notices().next().is_none();
 
             let reached = answers.goal_met.progress();
 
             if !blind
                 && !keys_unfinished
                 && reached == Progress::Achieved
-                && let Some(unmet) = answers.unmet(&self.criteria, self.certainty)
+                && answers.unmet(&self.criteria, self.certainty).is_none()
             {
-                // Reached something that passes for the goal without being it.
-                memory.end(Ended::Unmet(&format!("{unmet:?}")));
-                self.spent.verdicts_refused += 1;
-                // Reported like any other step, so the transcript has every
-                // step's number and shows why the run carried on.
-                self.report(&told, &timing, None, false);
-                continue;
-            }
-            if !blind && !keys_unfinished && reached == Progress::Achieved {
                 self.report(&told, &timing, None, false);
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
@@ -1856,6 +1848,32 @@ impl<'p, D: Device, J: Judge, X: Escalate, C: Compose> Pilot<'p, D, J, X, C> {
                 return Ok(Ending::Finished(Outcome::Achieved));
             }
 
+            // An error screen ends the run, unless it is what the run was
+            // sent for, which the checks above have already said, or it
+            // offers what the plan says to do next. Measured: a run told to
+            // report what an OAuth error page said ended ErrorScreen with the
+            // goal met and its claim true, and an app that answers a refused
+            // form with the form again and "Send it again" could not be
+            // driven at all.
+            if answers.is_error_screen.noul > self.certainty
+                && (self.plan.is_empty() || !decided.as_ref().is_ok_and(goes_on))
+            {
+                self.report(&told, &timing, None, false);
+                return Ok(Ending::ErrorScreen);
+            }
+            if !blind
+                && !keys_unfinished
+                && reached == Progress::Achieved
+                && let Some(unmet) = answers.unmet(&self.criteria, self.certainty)
+            {
+                // Reached something that passes for the goal without being it.
+                memory.end(Ended::Unmet(&format!("{unmet:?}")));
+                self.spent.verdicts_refused += 1;
+                // Reported like any other step, so the transcript has every
+                // step's number and shows why the run carried on.
+                self.report(&told, &timing, None, false);
+                continue;
+            }
             // The budget is spent: judge the screen the last step left, and
             // act on nothing. Declaring the goal met is held to the same floor
             // and the same checks as on any other step.
